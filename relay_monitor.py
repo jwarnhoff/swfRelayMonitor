@@ -23,17 +23,20 @@ DOT_BLINK = "#1e9e48"
 DOT_ERROR = "#d93025"
 HIGHLIGHT = "#ffe08a"
 
-COLUMNS = (
-    ("session", "Session", 170, "w"),
-    ("a_num", "to_architect", 85, "center"),
-    ("a_recv", "received", 95, "center"),
-    ("a_status", "status", 55, "center"),
-    ("a_new", "new", 40, "center"),
-    ("b_num", "to_builder", 85, "center"),
-    ("b_recv", "received", 95, "center"),
-    ("b_status", "status", 55, "center"),
-    ("b_new", "new", 40, "center"),
-)
+# Table colours: the to_architect group is a slightly darker grey than to_builder.
+TABLE_BG = "#ffffff"
+SESSION_HEAD_BG = "#e6e6e6"
+ARCH_HEAD_BG = "#c9c9c9"
+ARCH_BG = "#dedede"
+BLDR_HEAD_BG = "#e2e2e2"
+BLDR_BG = "#f3f3f3"
+
+# (group name, header colour, cell colour) for the two folder groups.
+GROUPS = (("to_architect", ARCH_HEAD_BG, ARCH_BG), ("to_builder", BLDR_HEAD_BG, BLDR_BG))
+# (heading, minimum width) of the four columns in each group.
+SUBCOLUMNS = (("#", 60), ("received", 95), ("status", 55), ("new", 40))
+SESSION_MIN_WIDTH = 170
+GROUP_GAP = 3  # white gap before each group, so the groups read as blocks
 
 
 def fmt_received(created):
@@ -105,23 +108,54 @@ class RelayMonitor:
         table.columnconfigure(0, weight=1)
         table.rowconfigure(0, weight=1)
 
-        self.tree = ttk.Treeview(table, columns=[c[0] for c in COLUMNS],
-                                 show="headings", height=4, selectmode="none")
-        for key, heading, width, anchor in COLUMNS:
-            self.tree.heading(key, text=heading, anchor=anchor)
-            self.tree.column(key, width=width, minwidth=30, anchor=anchor,
-                             stretch=(key == "session"))
-        self.tree.tag_configure("arch_new", background=HIGHLIGHT)
-
-        vsb = ttk.Scrollbar(table, orient="vertical", command=self.tree.yview)
-        hsb = ttk.Scrollbar(table, orient="horizontal", command=self.tree.xview)
-        self.tree.configure(yscrollcommand=vsb.set, xscrollcommand=hsb.set)
-        self.tree.grid(row=0, column=0, sticky="nsew")
+        # A grid of cells on a scrollable canvas (a Treeview can't colour columns).
+        self.canvas = tk.Canvas(table, bg=TABLE_BG, height=60, highlightthickness=1,
+                                highlightbackground="#b8b8b8", yscrollincrement=20)
+        vsb = ttk.Scrollbar(table, orient="vertical", command=self.canvas.yview)
+        hsb = ttk.Scrollbar(table, orient="horizontal", command=self.canvas.xview)
+        self.canvas.configure(yscrollcommand=vsb.set, xscrollcommand=hsb.set)
+        self.canvas.grid(row=0, column=0, sticky="nsew")
         vsb.grid(row=0, column=1, sticky="ns")
         hsb.grid(row=1, column=0, sticky="ew")
 
+        self.cells = tk.Frame(self.canvas, bg=TABLE_BG)
+        self.canvas.create_window((0, 0), window=self.cells, anchor="nw")
+        self.cells.bind("<Configure>", lambda e: self.canvas.configure(
+            scrollregion=(0, 0, self.cells.winfo_reqwidth(), self.cells.winfo_reqheight())))
+        root.bind("<MouseWheel>", lambda e: self.canvas.yview_scroll(
+            -1 if e.delta > 0 else 1, "units"))
+
+        heading = "TkHeadingFont"
+        self._cell(0, 0, "Session", SESSION_HEAD_BG, font=heading, anchor="w", rowspan=2)
+        self.cells.columnconfigure(0, minsize=SESSION_MIN_WIDTH)
+        for g, (name, head_bg, _) in enumerate(GROUPS):
+            first = 1 + g * len(SUBCOLUMNS)
+            self._cell(0, first, name, head_bg, font=heading, columnspan=len(SUBCOLUMNS))
+            for i, (sub, width) in enumerate(SUBCOLUMNS):
+                self._cell(1, first + i, sub, head_bg)
+                self.cells.columnconfigure(first + i, minsize=width)
+        self._rows = []  # one list of cell Labels per session row
+
         self.message = ttk.Label(root, text="", foreground=DOT_ERROR, padding=(6, 2))
         self.message.grid(row=2, column=0, sticky="ew")
+
+    def _cell(self, row, col, text, bg, font=None, anchor="center", rowspan=1, columnspan=1):
+        label = tk.Label(self.cells, text=text, bg=bg, anchor=anchor, padx=6, pady=2)
+        if font:
+            label.configure(font=font)
+        gap = GROUP_GAP if (col - 1) % len(SUBCOLUMNS) == 0 and col > 0 else 0
+        label.grid(row=row, column=col, rowspan=rowspan, columnspan=columnspan,
+                   sticky="nsew", padx=(gap, 0))
+        return label
+
+    @staticmethod
+    def _cell_bg(col, arch_new):
+        """Session and to_architect cells turn amber when there's a new stop report."""
+        if col == 0:
+            return HIGHLIGHT if arch_new else TABLE_BG
+        if col <= len(SUBCOLUMNS):
+            return HIGHLIGHT if arch_new else ARCH_BG
+        return BLDR_BG
 
     # ------------------------------------------------------------ checking
 
@@ -160,20 +194,22 @@ class RelayMonitor:
         self._schedule()
 
     def _fill_table(self, sessions):
-        names = [s.name for s in sessions]
-        for iid in self.tree.get_children():
-            if iid not in names:
-                self.tree.delete(iid)
-        for index, session in enumerate(sessions):
+        ncols = 1 + len(GROUPS) * len(SUBCOLUMNS)
+        while len(self._rows) > len(sessions):
+            for label in self._rows.pop():
+                label.destroy()
+        while len(self._rows) < len(sessions):
+            row = 2 + len(self._rows)
+            self._rows.append([self._cell(row, col, "", TABLE_BG,
+                                          anchor="w" if col == 0 else "center")
+                               for col in range(ncols)])
+        for labels, session in zip(self._rows, sessions):
             arch = session.folders["to_architect"]
+            arch_new = arch is not None and arch.new_count > 0
             values = ((session.name,) + folder_cells(arch)
                       + folder_cells(session.folders["to_builder"]))
-            tags = ("arch_new",) if arch is not None and arch.new_count else ()
-            if self.tree.exists(session.name):
-                self.tree.item(session.name, values=values, tags=tags)
-                self.tree.move(session.name, "", index)
-            else:
-                self.tree.insert("", index, iid=session.name, values=values, tags=tags)
+            for col, (label, value) in enumerate(zip(labels, values)):
+                label.configure(text=value, bg=self._cell_bg(col, arch_new))
         if not sessions:
             self.message.configure(text="No sessions found in the relay folder.",
                                    foreground="")
