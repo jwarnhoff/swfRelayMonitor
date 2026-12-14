@@ -15,6 +15,8 @@ A row is highlighted when its `to_architect` folder has a `new` message. When a 
 
 The top bar has a dot that blinks on each check (red means the relay couldn't be read), the last check time, the check interval (5 to 600 seconds, default 30, saved in `settings.json` here), and a **Check now** button.
 
+The last column, **quiet**, shows `quiet 4h` (in calm blue) when a session seems to have gone silent: its latest `to_builder` message has been picked up (status `read` or `done`; the file's modified time counts as the pickup time), no `to_architect` message has arrived since, and more than the set number of hours have passed. A session whose latest `to_builder` message is still `new`, or that has none, is never quiet. There's no popup or sound for it. Set the hours in the **Quiet after** box in the top bar (1 to 24, default 3). It's saved in `settings.json` next to the interval.
+
 It only reads message headers (up to the first blank line). It never writes to the relay, runs git, or touches any session.
 
 ## Start it

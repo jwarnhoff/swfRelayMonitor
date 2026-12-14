@@ -1,7 +1,8 @@
 """Relay Monitor: a small read-only window over the relay folder.
 
 Shows, for each session, the latest message in each direction, its status,
-and how many messages are 'new'. Pops up (once per message) when a new stop
+how many messages are 'new', and a calm "quiet Nh" marker when a builder
+picked up its message but hasn't reported back for a while. Pops up (once per message) when a new stop
 report lands in a to_architect folder. It never writes to the relay.
 
 Start with relay_monitor.bat (pythonw, no console).
@@ -22,6 +23,8 @@ DOT_IDLE = "#9aa0a6"
 DOT_BLINK = "#1e9e48"
 DOT_ERROR = "#d93025"
 HIGHLIGHT = "#ffe08a"
+QUIET_BG = "#d6e4f2"  # calm blue for the quiet marker, unlike the amber highlight
+QUIET_FG = "#2f5478"
 
 # Table colours: the to_architect group is a slightly darker grey than to_builder.
 TABLE_BG = "#ffffff"
@@ -36,6 +39,9 @@ GROUPS = (("to_architect", ARCH_HEAD_BG, ARCH_BG), ("to_builder", BLDR_HEAD_BG, 
 # (heading, minimum width) of the four columns in each group.
 SUBCOLUMNS = (("#", 60), ("received", 95), ("status", 55), ("new", 40))
 SESSION_MIN_WIDTH = 170
+QUIET_HEAD_BG = "#e6e6e6"
+QUIET_MIN_WIDTH = 70
+QUIET_COL = 1 + len(GROUPS) * len(SUBCOLUMNS)  # last column, after both groups
 GROUP_GAP = 3  # white gap before each group, so the groups read as blocks
 
 
@@ -63,10 +69,11 @@ class RelayMonitor:
         self.announcer = rc.Announcer()
         self._after_id = None
         self._popups = []
+        self._sessions = []  # last scan, so a new quiet setting shows at once
 
         root.title("Relay Monitor")
-        root.geometry("780x190")
-        root.minsize(380, 130)
+        root.geometry("860x190")
+        root.minsize(470, 130)
         root.report_callback_exception = self._on_tk_error
         self._build()
 
@@ -101,7 +108,17 @@ class RelayMonitor:
             spin.bind(event, lambda e: self._apply_interval())
         ttk.Label(bar, text="s").grid(row=0, column=5, padx=(2, 8))
 
-        ttk.Button(bar, text="Check now", command=self.check_now).grid(row=0, column=6)
+        ttk.Label(bar, text="Quiet after").grid(row=0, column=6, padx=(0, 3))
+        self.quiet_var = tk.StringVar(value=str(self.settings["quiet_hours"]))
+        quiet_spin = ttk.Spinbox(bar, from_=rc.QUIET_MIN, to=rc.QUIET_MAX, increment=1,
+                                 width=3, textvariable=self.quiet_var,
+                                 command=self._apply_quiet_hours)
+        quiet_spin.grid(row=0, column=7)
+        for event in ("<Return>", "<KP_Enter>", "<FocusOut>"):
+            quiet_spin.bind(event, lambda e: self._apply_quiet_hours())
+        ttk.Label(bar, text="h").grid(row=0, column=8, padx=(2, 8))
+
+        ttk.Button(bar, text="Check now", command=self.check_now).grid(row=0, column=9)
 
         table = ttk.Frame(root)
         table.grid(row=1, column=0, sticky="nsew", padx=6)
@@ -134,6 +151,8 @@ class RelayMonitor:
             for i, (sub, width) in enumerate(SUBCOLUMNS):
                 self._cell(1, first + i, sub, head_bg)
                 self.cells.columnconfigure(first + i, minsize=width)
+        self._cell(0, QUIET_COL, "quiet", QUIET_HEAD_BG, font=heading, rowspan=2)
+        self.cells.columnconfigure(QUIET_COL, minsize=QUIET_MIN_WIDTH)
         self._rows = []  # one list of cell Labels per session row
 
         self.message = ttk.Label(root, text="", foreground=DOT_ERROR, padding=(6, 2))
@@ -149,12 +168,17 @@ class RelayMonitor:
         return label
 
     @staticmethod
-    def _cell_bg(col, arch_new):
-        """Session and to_architect cells turn amber when there's a new stop report."""
+    def _cell_bg(col, arch_new, quiet):
+        """Session and to_architect cells turn amber when there's a new stop report.
+
+        The quiet cell turns calm blue when the session has gone quiet.
+        """
         if col == 0:
             return HIGHLIGHT if arch_new else TABLE_BG
         if col <= len(SUBCOLUMNS):
             return HIGHLIGHT if arch_new else ARCH_BG
+        if col == QUIET_COL:
+            return QUIET_BG if quiet is not None else TABLE_BG
         return BLDR_BG
 
     # ------------------------------------------------------------ checking
@@ -174,6 +198,7 @@ class RelayMonitor:
 
         self.message.configure(text="")
         self._blink()
+        self._sessions = sessions
         self._fill_table(sessions)
         fresh = self.announcer.check(sessions)
         if fresh:
@@ -194,7 +219,8 @@ class RelayMonitor:
         self._schedule()
 
     def _fill_table(self, sessions):
-        ncols = 1 + len(GROUPS) * len(SUBCOLUMNS)
+        ncols = QUIET_COL + 1
+        now = time.time()
         while len(self._rows) > len(sessions):
             for label in self._rows.pop():
                 label.destroy()
@@ -206,10 +232,14 @@ class RelayMonitor:
         for labels, session in zip(self._rows, sessions):
             arch = session.folders["to_architect"]
             arch_new = arch is not None and arch.new_count > 0
+            quiet = rc.quiet_hours(session, self.settings["quiet_hours"], now)
             values = ((session.name,) + folder_cells(arch)
-                      + folder_cells(session.folders["to_builder"]))
+                      + folder_cells(session.folders["to_builder"])
+                      + ("" if quiet is None else f"quiet {quiet}h",))
             for col, (label, value) in enumerate(zip(labels, values)):
-                label.configure(text=value, bg=self._cell_bg(col, arch_new))
+                label.configure(text=value, bg=self._cell_bg(col, arch_new, quiet))
+                if col == QUIET_COL:
+                    label.configure(fg=QUIET_FG)
         if not sessions:
             self.message.configure(text="No sessions found in the relay folder.",
                                    foreground="")
@@ -267,6 +297,21 @@ class RelayMonitor:
                 self.message.configure(text="Couldn't save settings.json",
                                        foreground=DOT_ERROR)
             self._schedule()
+
+    def _apply_quiet_hours(self):
+        current = self.settings["quiet_hours"]
+        try:
+            wanted = rc.clamp_quiet_hours(int(self.quiet_var.get().strip()))
+        except ValueError:
+            wanted = current
+        self.quiet_var.set(str(wanted))
+        if wanted != current:
+            self.settings["quiet_hours"] = wanted
+            if not rc.save_settings(self.settings_path, self.settings):
+                self.message.configure(text="Couldn't save settings.json",
+                                       foreground=DOT_ERROR)
+            if self._sessions:  # redraw from the last scan; no new read
+                self._fill_table(self._sessions)
 
     def _on_tk_error(self, exc_type, exc, tb):
         # pythonw has no console: show the error instead of losing it.

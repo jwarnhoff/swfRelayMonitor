@@ -3,6 +3,7 @@
 import os
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 
@@ -240,6 +241,81 @@ class SettingsTests(TempDirTest):
         self.assertEqual(rc.load_settings(path)["interval_seconds"], 600)
         rc.save_settings(path, {"interval_seconds": 90})
         self.assertEqual(rc.load_settings(path)["interval_seconds"], 90)
+
+    def test_quiet_hours_default_and_clamp(self):
+        path = self.root / "settings.json"
+        self.assertEqual(rc.load_settings(path)["quiet_hours"], 3)  # no file
+        write(path, '{"interval_seconds": 60}')  # file without a quiet value yet
+        self.assertEqual(rc.load_settings(path),
+                         {"interval_seconds": 60, "quiet_hours": 3})
+        for saved, loaded in ((0, 1), (-5, 1), (1, 1), (7, 7), (24, 24), (25, 24),
+                              (999, 24), ("abc", 3), (None, 3)):
+            with self.subTest(saved=saved):
+                rc.save_settings(path, {"interval_seconds": 60, "quiet_hours": saved})
+                settings = rc.load_settings(path)
+                self.assertEqual(settings["quiet_hours"], loaded)
+                self.assertEqual(settings["interval_seconds"], 60)
+
+
+class QuietTests(TempDirTest):
+    HOUR = 3600
+
+    def session(self):
+        [session] = rc.scan_relay(self.root)
+        return session
+
+    def picked_up(self, status="read", at=None):
+        """Write a to_builder message with the given status; return its pickup time."""
+        p = write(self.root / "_s" / "to_builder" / "0001_architect_to_s.md",
+                  message(status))
+        if at is not None:
+            os.utime(p, (at, at))
+        return os.stat(p).st_mtime
+
+    def reply(self):
+        """Write a to_architect message; return its received (creation) time."""
+        p = write(self.root / "_s" / "to_architect" / "0001_s_to_architect.md",
+                  message("new"))
+        return rc.created_time(p)
+
+    def test_quiet_after_x_hours_with_no_reply(self):
+        pickup = self.picked_up("read")
+        session = self.session()
+        self.assertEqual(session.folders["to_builder"].latest_modified, pickup)
+        self.assertIsNone(rc.quiet_hours(session, 3, now=pickup + 2.5 * self.HOUR))
+        self.assertIsNone(rc.quiet_hours(session, 3, now=pickup + 3 * self.HOUR))
+        self.assertEqual(rc.quiet_hours(session, 3, now=pickup + 4.5 * self.HOUR), 4)
+        self.assertIsNone(rc.quiet_hours(session, 5, now=pickup + 4.5 * self.HOUR))
+
+    def test_quiet_when_only_reply_is_older_than_pickup(self):
+        replied = self.reply()
+        # Builder picks up (marks 'done') a message a minute after that old reply.
+        pickup = self.picked_up("done", at=replied + 60)
+        self.assertEqual(rc.quiet_hours(self.session(), 3, now=pickup + 6 * self.HOUR), 6)
+
+    def test_not_quiet_when_reply_is_newer_than_pickup(self):
+        replied = self.reply()
+        self.picked_up("read", at=replied - 10 * self.HOUR)  # picked up long before
+        self.assertIsNone(rc.quiet_hours(self.session(), 3, now=replied + 20 * self.HOUR))
+
+    def test_not_quiet_when_latest_to_builder_is_new(self):
+        pickup = self.picked_up("new")
+        self.assertIsNone(rc.quiet_hours(self.session(), 1, now=pickup + 48 * self.HOUR))
+
+    def test_not_quiet_when_latest_to_builder_is_new_but_older_was_read(self):
+        write(self.root / "_s" / "to_builder" / "0001_a.md", message("read"))
+        p = write(self.root / "_s" / "to_builder" / "0002_a.md", message("new"))
+        now = os.stat(p).st_mtime + 48 * self.HOUR
+        self.assertIsNone(rc.quiet_hours(self.session(), 1, now=now))
+
+    def test_not_quiet_without_to_builder_messages(self):
+        self.reply()
+        (self.root / "_t" / "to_builder").mkdir(parents=True)  # empty to_builder
+        (self.root / "_t" / "to_architect").mkdir(parents=True)
+        later = time.time() + 48 * self.HOUR
+        for session in rc.scan_relay(self.root):  # _s has no to_builder folder at all
+            with self.subTest(session.name):
+                self.assertIsNone(rc.quiet_hours(session, 1, now=later))
 
 
 if __name__ == "__main__":

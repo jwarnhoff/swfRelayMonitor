@@ -7,6 +7,7 @@ reading, and only their header (up to the first blank line) is read.
 import json
 import os
 import re
+import time
 from pathlib import Path
 
 FOLDERS = ("to_architect", "to_builder")
@@ -23,6 +24,11 @@ MESSAGE_RE = re.compile(r"^(\d{4})_.*\.md$", re.IGNORECASE)
 INTERVAL_MIN = 5
 INTERVAL_MAX = 600
 INTERVAL_DEFAULT = 30
+
+QUIET_MIN = 1
+QUIET_MAX = 24
+QUIET_DEFAULT = 3
+PICKED_UP = {"read", "done"}  # a to_builder message with these was picked up
 
 
 # ---------------------------------------------------------------- headers
@@ -69,6 +75,15 @@ def created_time(path):
     return getattr(st, "st_birthtime", st.st_ctime)
 
 
+def file_times(path):
+    """(created, modified) times of a file, or (None, None) if it can't be read."""
+    try:
+        st = os.stat(path)
+    except OSError:
+        return None, None
+    return getattr(st, "st_birthtime", st.st_ctime), st.st_mtime
+
+
 def list_messages(folder):
     """Message files in a folder as (number, path), sorted by number."""
     found = []
@@ -105,9 +120,11 @@ class FolderInfo:
     """What the window shows for one to_architect or to_builder folder."""
 
     def __init__(self, latest_number=None, latest_created=None,
-                 latest_status=UNKNOWN, new_messages=()):
+                 latest_status=UNKNOWN, new_messages=(), latest_modified=None):
         self.latest_number = latest_number
         self.latest_created = latest_created
+        # Modified time changes when the status is updated (e.g. marked read).
+        self.latest_modified = latest_modified
         self.latest_status = latest_status
         # (number, file name, created time) for every message with status 'new'
         self.new_messages = list(new_messages)
@@ -134,11 +151,8 @@ def scan_folder(folder):
     if not messages:
         return FolderInfo(new_messages=new_messages)
     number, path = messages[-1]
-    try:
-        created = created_time(path)
-    except OSError:
-        created = None
-    return FolderInfo(number, created, statuses[path], new_messages)
+    created, modified = file_times(path)
+    return FolderInfo(number, created, statuses[path], new_messages, modified)
 
 
 # ---------------------------------------------------------------- sessions
@@ -177,6 +191,33 @@ def scan_relay(relay_dir):
             folders[folder] = scan_folder(path) if os.path.isdir(path) else None
         sessions.append(SessionInfo(name, folders))
     return sessions
+
+
+# ---------------------------------------------------------------- quiet
+
+def quiet_hours(session, after_hours, now=None):
+    """Whole hours a session has been quiet, or None if it isn't quiet.
+
+    Quiet means: the latest to_builder message was picked up (status 'read'
+    or 'done'; its modified time is the pickup time), no to_architect
+    message was received after the pickup, and more than after_hours hours
+    have passed since the pickup. A session whose latest to_builder message
+    is still 'new' (or unknown), or that has no to_builder messages, is
+    never quiet.
+    """
+    builder = session.folders.get("to_builder")
+    if builder is None or builder.latest_number is None:
+        return None
+    if builder.latest_status not in PICKED_UP or builder.latest_modified is None:
+        return None
+    pickup = builder.latest_modified
+    arch = session.folders.get("to_architect")
+    if arch is not None and arch.latest_created is not None and arch.latest_created > pickup:
+        return None  # a report came back after the pickup
+    elapsed = (time.time() if now is None else now) - pickup
+    if elapsed <= after_hours * 3600:
+        return None
+    return int(elapsed // 3600)
 
 
 # ---------------------------------------------------------------- announcing
@@ -220,6 +261,14 @@ def clamp_interval(value):
     return max(INTERVAL_MIN, min(INTERVAL_MAX, value))
 
 
+def clamp_quiet_hours(value):
+    try:
+        value = int(value)
+    except (TypeError, ValueError):
+        return QUIET_DEFAULT
+    return max(QUIET_MIN, min(QUIET_MAX, value))
+
+
 def load_settings(path):
     try:
         with open(path, "r", encoding="utf-8") as f:
@@ -228,7 +277,10 @@ def load_settings(path):
             data = {}
     except (OSError, ValueError):
         data = {}
-    return {"interval_seconds": clamp_interval(data.get("interval_seconds", INTERVAL_DEFAULT))}
+    return {
+        "interval_seconds": clamp_interval(data.get("interval_seconds", INTERVAL_DEFAULT)),
+        "quiet_hours": clamp_quiet_hours(data.get("quiet_hours", QUIET_DEFAULT)),
+    }
 
 
 def save_settings(path, settings):
