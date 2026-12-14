@@ -138,7 +138,7 @@ class CountNewTests(TempDirTest):
         self.assertEqual(rc.count_new(folder), 2)
         info = rc.scan_folder(folder)
         self.assertEqual(info.new_count, 2)
-        self.assertEqual([n for n, _, _ in info.new_messages], ["0001", "0004"])
+        self.assertEqual([n for n, _ in info.new_messages], ["0001", "0004"])
 
     def test_empty_folder(self):
         (self.root / "f").mkdir()
@@ -195,8 +195,7 @@ class AnnouncerTests(TempDirTest):
         announcer.check(rc.scan_relay(self.root))  # start-up: already there
 
         write(self.arch("_s") / "0002_a.md", message("new"))
-        fresh = announcer.check(rc.scan_relay(self.root))
-        self.assertEqual([(s, n) for s, n, _ in fresh], [("_s", "0002")])
+        self.assertEqual(announcer.check(rc.scan_relay(self.root)), [("_s", "0002")])
 
         # Still 'new' on the next checks: not announced again.
         self.assertEqual(announcer.check(rc.scan_relay(self.root)), [])
@@ -214,8 +213,7 @@ class AnnouncerTests(TempDirTest):
         announcer = rc.Announcer()
         announcer.check(rc.scan_relay(self.root))
         write(self.arch("_b") / "0001_b.md", message("new"))
-        fresh = announcer.check(rc.scan_relay(self.root))
-        self.assertEqual([(s, n) for s, n, _ in fresh], [("_b", "0001")])
+        self.assertEqual(announcer.check(rc.scan_relay(self.root)), [("_b", "0001")])
 
     def test_status_flipping_back_to_new_is_not_reannounced(self):
         p = write(self.arch("_s") / "0001_a.md", message("read"))
@@ -276,7 +274,7 @@ class QuietTests(TempDirTest):
         """Write a to_architect message; return its received (creation) time."""
         p = write(self.root / "_s" / "to_architect" / "0001_s_to_architect.md",
                   message("new"))
-        return rc.created_time(p)
+        return rc.file_times(p)[0]
 
     def test_quiet_after_x_hours_with_no_reply(self):
         pickup = self.picked_up("read")

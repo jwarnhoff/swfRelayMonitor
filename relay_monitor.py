@@ -2,8 +2,9 @@
 
 Shows, for each session, the latest message in each direction, its status,
 how many messages are 'new', and a calm "quiet Nh" marker when a builder
-picked up its message but hasn't reported back for a while. Pops up (once per message) when a new stop
-report lands in a to_architect folder. It never writes to the relay.
+picked up its message but hasn't reported back for a while. Rings the
+system bell (once per message) when a new stop report lands in a
+to_architect folder. It never takes focus and never writes to the relay.
 
 Start with relay_monitor.bat (pythonw, no console).
 """
@@ -68,7 +69,6 @@ class RelayMonitor:
         self.settings = rc.load_settings(self.settings_path)
         self.announcer = rc.Announcer()
         self._after_id = None
-        self._popups = []
         self._sessions = []  # last scan, so a new quiet setting shows at once
 
         root.title("Relay Monitor")
@@ -200,9 +200,8 @@ class RelayMonitor:
         self._blink()
         self._sessions = sessions
         self._fill_table(sessions)
-        fresh = self.announcer.check(sessions)
-        if fresh:
-            self._popup(fresh)
+        if self.announcer.check(sessions):
+            self.root.bell()
 
     def check_now(self):
         self.check()
@@ -253,34 +252,6 @@ class RelayMonitor:
     def _show_error(self, text):
         self.dot.itemconfigure(self.dot_id, fill=DOT_ERROR)
         self.message.configure(text=text, foreground=DOT_ERROR)
-
-    def _popup(self, fresh):
-        """Small always-on-top popup plus the system bell. The only focus grab."""
-        lines = []
-        for session, number, created in fresh:
-            hhmm = time.strftime("%H:%M", time.localtime(created if created else time.time()))
-            lines.append(f"New stop report: {session} #{number}, {hhmm}")
-
-        win = tk.Toplevel(self.root)
-        win.title("Relay Monitor")
-        win.attributes("-topmost", True)
-        win.resizable(False, False)
-        ttk.Label(win, text="\n".join(lines), justify="left",
-                  padding=(16, 12, 16, 8)).pack()
-        ttk.Button(win, text="OK", command=win.destroy).pack(pady=(0, 10))
-        win.bind("<Return>", lambda e: win.destroy())
-        win.bind("<Escape>", lambda e: win.destroy())
-
-        self._popups = [p for p in self._popups if p.winfo_exists()]
-        offset = 40 * len(self._popups)
-        self._popups.append(win)
-        win.update_idletasks()
-        x = win.winfo_screenwidth() - win.winfo_reqwidth() - 30
-        y = win.winfo_screenheight() - win.winfo_reqheight() - 90 - offset
-        win.geometry(f"+{max(x, 0)}+{max(y, 0)}")
-        win.lift()
-        win.focus_force()
-        self.root.bell()
 
     # ------------------------------------------------------------ settings
 

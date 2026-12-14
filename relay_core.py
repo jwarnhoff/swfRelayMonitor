@@ -69,12 +69,6 @@ def read_status(path):
 
 # ---------------------------------------------------------------- messages
 
-def created_time(path):
-    """The file's creation time (Windows), not its modified time."""
-    st = os.stat(path)
-    return getattr(st, "st_birthtime", st.st_ctime)
-
-
 def file_times(path):
     """(created, modified) times of a file, or (None, None) if it can't be read."""
     try:
@@ -126,7 +120,7 @@ class FolderInfo:
         # Modified time changes when the status is updated (e.g. marked read).
         self.latest_modified = latest_modified
         self.latest_status = latest_status
-        # (number, file name, created time) for every message with status 'new'
+        # (number, file name) for every message with status 'new'
         self.new_messages = list(new_messages)
 
     @property
@@ -143,11 +137,7 @@ def scan_folder(folder):
         status = read_status(path)
         statuses[path] = status
         if status == "new":
-            try:
-                created = created_time(path)
-            except OSError:
-                created = None
-            new_messages.append((number, path.name, created))
+            new_messages.append((number, path.name))
     if not messages:
         return FolderInfo(new_messages=new_messages)
     number, path = messages[-1]
@@ -223,7 +213,7 @@ def quiet_hours(session, after_hours, now=None):
 # ---------------------------------------------------------------- announcing
 
 class Announcer:
-    """Decides which new to_architect messages to announce, each only once.
+    """Decides which new to_architect messages ring the bell, each only once.
 
     The first check only records what is already there; it announces nothing.
     """
@@ -233,18 +223,18 @@ class Announcer:
         self._primed = False
 
     def check(self, sessions):
-        """Return [(session, number, created)] not announced before."""
+        """Return [(session, number)] not announced before."""
         fresh = []
         for session in sessions:
             info = session.folders.get("to_architect")
             if info is None:
                 continue
-            for number, filename, created in info.new_messages:
+            for number, filename in info.new_messages:
                 key = (session.name, filename)
                 if key in self._seen:
                     continue
                 self._seen.add(key)
-                fresh.append((session.name, number, created))
+                fresh.append((session.name, number))
         if not self._primed:
             self._primed = True
             return []
