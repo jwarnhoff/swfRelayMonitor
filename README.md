@@ -79,7 +79,7 @@ You set these in `.env`. An environment variable with the same name takes priori
 | Key | Meaning | Default |
 |---|---|---|
 | `RELAY_DIR` | The relay folder to watch | none, must be set |
-| `CLAUDE_PERMISSION_MODE` | How much a started session may do on its own: `default`, `acceptEdits` or `plan` | `acceptEdits` |
+| `CLAUDE_PERMISSION_MODE` | How much a started session may do on its own: `default`, `acceptEdits`, `plan` or `auto` | `acceptEdits` |
 
 You change these in the window's top bar, and the tool saves them in `settings.json` (git-ignored):
 
@@ -115,11 +115,22 @@ claude --resume <session_name> --permission-mode <mode> --settings <hook file> "
 
 The instruction is:
 
-> check your relay inbox. The owner can see this window and answer questions in it. If there is nothing new, you are finished. If you cannot complete the work, write to the architect in your to_architect folder: say what stopped you, what is done so far and what you need. When you have finished, or have written to the architect because you cannot, end your last message with the line RELAY RUN COMPLETE, and this window closes by itself. Leave that line out while you are waiting for an answer.
+> check your relay inbox. The owner is often away from this window, so do not ask about small choices: decide, go on, and mention it in your report. Stop only at the gates in your project rules, or before anything costly or hard to undo. If there is nothing new, you are finished. At such a gate, or if you cannot complete the work, write to the architect in your to_architect folder: say what stopped you, what is done so far and what you need. When you have finished, or have written to the architect because you cannot go on, end your last message with the line RELAY RUN COMPLETE, and this window closes by itself. Leave that line out while you are waiting for an answer or for work that is still running.
 
 **How it closes:** the hook file adds one Claude Code hook, for this run only, next to the session's own settings. Each time Claude ends its turn, the hook saves Claude's message to the run's log. If the message ends with `RELAY RUN COMPLETE`, the window closes about five seconds later. After a question, it stays open and waits for you. If Claude forgets the line, the window also stays open: click **Stop**, or type `/exit`.
 
-**Permissions:** `CLAUDE_PERMISSION_MODE` in `.env` decides what the session may do without asking you. `acceptEdits` lets it edit files in its work folder, `default` asks first, and `plan` only lets it read and plan. Any other value, including `bypassPermissions`, disables Start. If the relay is outside the session's work folder, add it to `permissions.additionalDirectories` in that folder's `.claude/settings.local.json`, so the session can write its reports without asking.
+**Choosing a mode:** `CLAUDE_PERMISSION_MODE` in `.env` decides what the session may do without asking you.
+
+- `auto` is the recommended mode for builder sessions. It doesn't prompt for routine commands, such as tests and git commits: a classifier approves those and blocks risky ones. It still asks for anything on the session's ask list, and still blocks anything on its deny list. If it blocks several actions in a row, it can pause and go back to prompting you.
+- `acceptEdits` lets the session edit files in its work folder, but asks about most commands.
+- `default` asks about edits too.
+- `plan` only lets it read and plan.
+
+Any other value, including `bypassPermissions`, disables Start.
+
+Auto mode doesn't check what a command costs. If a command can spend money, put it on the session's ask list (`permissions.ask` in its Claude Code settings).
+
+If the relay is outside the session's work folder, add it to `permissions.additionalDirectories` in that folder's `.claude/settings.local.json`, so the session can write its reports without asking.
 
 ### The row
 

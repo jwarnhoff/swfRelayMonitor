@@ -23,14 +23,16 @@ TOOL_DIR = Path(__file__).resolve().parent
 DONE_LINE = "RELAY RUN COMPLETE"  # the session ends its last message with this
 # The monitor never writes to the relay, so the session itself has to report a problem.
 # No double quotes in here: PowerShell would lose them.
-PROMPT = ("check your relay inbox. The owner can see this window and answer questions in "
-          "it. If there is nothing new, you are finished. If you cannot complete the work, "
-          "write to the architect in your to_architect folder: say what stopped you, what is "
-          "done so far and what you need. When you have finished, or have written to the "
-          "architect because you cannot, end your last message with the line "
-          f"{DONE_LINE}, and this window closes by itself. Leave that line out while you are "
-          "waiting for an answer.")
-PERMISSION_MODES = ("default", "acceptEdits", "plan")
+PROMPT = ("check your relay inbox. The owner is often away from this window, so do not ask "
+          "about small choices: decide, go on, and mention it in your report. Stop only at "
+          "the gates in your project rules, or before anything costly or hard to undo. If "
+          "there is nothing new, you are finished. At such a gate, or if you cannot complete "
+          "the work, write to the architect in your to_architect folder: say what stopped "
+          "you, what is done so far and what you need. When you have finished, or have "
+          "written to the architect because you cannot go on, end your last message with the "
+          f"line {DONE_LINE}, and this window closes by itself. Leave that line out while "
+          "you are waiting for an answer or for work that is still running.")
+PERMISSION_MODES = ("default", "acceptEdits", "plan", "auto")
 WINDOW_CLOSED = 0xC000013A  # exit code when a console window is closed by hand
 SESSION_NAME_RE = re.compile(r"[A-Za-z0-9_-]{1,64}")
 

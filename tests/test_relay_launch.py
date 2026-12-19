@@ -151,10 +151,10 @@ class StartProblemTests(TempDirTest):
 
     def test_permission_modes(self):
         session = self.session()
-        for mode in ("default", "acceptEdits", "plan"):
+        for mode in ("default", "acceptEdits", "plan", "auto"):
             with self.subTest(mode=mode):
                 self.assertIsNone(self.problem(session, mode=mode))
-        for mode in ("bypassPermissions", "dontAsk", "auto", "acceptedits", "plan --x"):
+        for mode in ("bypassPermissions", "dontAsk", "Auto", "acceptedits", "auto --x"):
             with self.subTest(mode=mode):
                 problem = self.problem(session, mode=mode)
                 self.assertIn("CLAUDE_PERMISSION_MODE", problem)
@@ -203,6 +203,7 @@ class LauncherTests(LauncherTest):
 
     def test_instruction(self):
         self.assertTrue(rl.PROMPT.startswith("check your relay inbox."))
+        self.assertIn("Stop only at the gates in your project rules", rl.PROMPT)
         self.assertIn("write to the architect in your to_architect folder", rl.PROMPT)
         self.assertIn("If there is nothing new, you are finished.", rl.PROMPT)
         self.assertIn(rl.DONE_LINE, rl.PROMPT)

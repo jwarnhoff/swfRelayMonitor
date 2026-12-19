@@ -260,6 +260,12 @@ class StartButtonTests(WindowTest):
         self.assertIn("(mode: plan)", self.questions[0])
         self.assertIn("plan", self.popen.calls[0][0])
 
+    def test_auto_mode_can_be_started(self):
+        write(self.tmp / ".env", "RELAY_DIR=_relay\nCLAUDE_PERMISSION_MODE=auto\n")
+        self.start()._buttons[0].invoke()
+        args = self.popen.calls[0][0]
+        self.assertEqual(args[args.index("-Mode") + 1], "auto")
+
     def test_disallowed_mode_disables_start_and_says_why(self):
         write(self.tmp / ".env",
               "RELAY_DIR=_relay\nCLAUDE_PERMISSION_MODE=bypassPermissions\n")
