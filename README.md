@@ -4,7 +4,7 @@ A small Windows desktop window over a file-based relay between AI coding session
 
 In this kind of relay, an "architect" session and one or more "builder" sessions work together by leaving each other Markdown files in a shared folder. Relay Monitor shows, for each session, the latest message in each direction and whether it has been read. It can also open a builder session in its own window for one round of work when a message is waiting for it.
 
-It is read-only: it never writes to the relay folder and never runs git. Nothing starts without your click.
+Watching is read-only, and the monitor never runs git. It writes to a project only when you create a relay or a session with it, and it asks first. Those actions only add: they never change, rename or delete what's there. Nothing starts without your click.
 
 ## The folder layout it expects
 
@@ -68,17 +68,74 @@ Python 3.12 or newer with tkinter (the python.org installer for Windows includes
 
 `.env` is never committed (it's git-ignored), so your paths stay on your machine. `settings.json` is created by the tool; you don't need to make it.
 
+`.env` sets up one project, shown as "default". For more than one, or to skip this step, see [Projects](#projects). If you don't have a relay yet, leave `RELAY_DIR` out, start the tool and see [Starting a new relay](#starting-a-new-relay).
+
 If `RELAY_DIR` is missing or the folder doesn't exist, the window says so. It reads `.env` again on every check, so you don't need to restart.
 
 To start it at login, press `Win+R`, open `shell:startup`, and put a shortcut to `relay_monitor.bat` there.
 
+## Projects
+
+Each project has its own relay. Choose one in the **Project** box at the top. The monitor scans it right away and remembers it for next time. Start, Log and Stop work on the project you're looking at. A run in another project keeps going, and its row is there when you switch back.
+
+**Add existing relay…** adds a relay that's already there. Choose the relay folder, or the project folder with `_relay` in it. It needs a `ROUTING.md` or at least one session folder.
+
+The list is in `projects.json` in this folder (git-ignored). The buttons fill it in, or you can edit it yourself, starting from `projects.example.json`:
+
+```
+[
+  {
+    "name": "My project",
+    "relay_dir": "C:\\path\\to\\project\\_relay",
+    "repo_dir": "C:\\path\\to\\project"
+  }
+]
+```
+
+- Write each backslash twice. Relative paths start from this folder.
+- `repo_dir` is optional. New session's **Browse…** button starts there.
+- While `projects.json` is missing or empty, the monitor uses `RELAY_DIR` from `.env` as a project named "default". When you add your first project with a button, "default" is copied into the list, so you keep it. After that, `RELAY_DIR` is no longer used.
+
+## Starting a new relay
+
+1. Click **New relay…** and choose your project's folder. The relay will be `_relay` inside it. If there already is one, the monitor leaves it alone and offers to add it to the list instead.
+2. Give the project a name, and confirm.
+3. If the project is a git repository, the monitor asks before adding this line to its `.gitignore`:
+
+   ```
+   _relay/*/
+   ```
+
+   Git then ignores the session folders, with their messages, but still tracks the three rule files. Those are the project's own rules, so they belong in its history.
+4. Copy the line the monitor shows, and give it to the Claude chat that will be your architect:
+
+   ```
+   Read C:\path\to\project\_relay\ARCHITECT.md and follow its "First time" steps.
+   ```
+
+It creates three files, and no sessions yet:
+
+- `ROUTING.md`: who's who, and the rules for messages, stop reports and branches
+- `ARCHITECT.md`: the architect's standing instructions
+- `ARCHITECT_STATE.md`: an empty one-page overview for the architect to fill in
+
+They're made from the files in `templates/`. Edit those to change what new relays start with. `{{PROJECT_NAME}}` and `{{RELAY_PATH}}` are filled in for you.
+
+## Adding a session
+
+1. Start the Claude Code session in its work folder, and name it with `/rename` (or note its ID).
+2. Click **New session…** and fill in the three fields: a folder name such as `_docs_session`, the session's name or ID, and its work folder. The monitor creates the session's folder in the current relay, with its two inboxes and `STATE.md`.
+3. Give the architect the "Who's who" line the monitor shows, to add to `ROUTING.md`. The monitor doesn't edit that file.
+
+If the relay is outside the session's work folder, also give the session access to it: see [Running a session](#running-a-session).
+
 ## Settings
 
-You set these in `.env`. An environment variable with the same name takes priority.
+You set these in `.env`. An environment variable with the same name takes priority. Your projects are in `projects.json`: see [Projects](#projects).
 
 | Key | Meaning | Default |
 |---|---|---|
-| `RELAY_DIR` | The relay folder to watch | none, must be set |
+| `RELAY_DIR` | The relay folder to watch, if you have no `projects.json` | none |
 | `CLAUDE_PERMISSION_MODE` | How much a started session may do on its own: `default`, `acceptEdits`, `plan` or `auto` | `acceptEdits` |
 
 You change these in the window's top bar, and the tool saves them in `settings.json` (git-ignored):
@@ -87,6 +144,7 @@ You change these in the window's top bar, and the tool saves them in `settings.j
 |---|---|---|
 | `interval_seconds` | Seconds between checks, 5 to 600 | 30 |
 | `quiet_hours` | Hours before a session counts as quiet, 1 to 24 | 3 |
+| `project` | The project you looked at last | the first one |
 
 ## What the window shows
 
