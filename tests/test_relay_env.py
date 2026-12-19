@@ -102,5 +102,26 @@ class RelayDirTests(EnvTest):
                 self.assertEqual(self.relay_dir(), "")
 
 
+class PermissionModeTests(EnvTest):
+    def mode(self, **environ):
+        return relay_env.permission_mode(self.env, environ)
+
+    def test_default_when_missing_or_empty(self):
+        self.assertEqual(self.mode(), "acceptEdits")  # no .env
+        self.write("RELAY_DIR=relay\nCLAUDE_PERMISSION_MODE=\n")
+        self.assertEqual(self.mode(), "acceptEdits")
+
+    def test_value_is_returned_as_written(self):
+        # Whether it's allowed is checked where it's used, so the window can say why not.
+        for value in ("default", "plan", "bypassPermissions"):
+            with self.subTest(value=value):
+                self.write(f"CLAUDE_PERMISSION_MODE={value}\n")
+                self.assertEqual(self.mode(), value)
+
+    def test_environment_variable_overrides_env_file(self):
+        self.write("CLAUDE_PERMISSION_MODE=default\n")
+        self.assertEqual(self.mode(CLAUDE_PERMISSION_MODE="plan"), "plan")
+
+
 if __name__ == "__main__":
     unittest.main()

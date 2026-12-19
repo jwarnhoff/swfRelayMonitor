@@ -6,7 +6,8 @@ A real environment variable with the same name takes priority over .env.
 import os
 from pathlib import Path
 
-KEYS = ("RELAY_DIR",)
+KEYS = ("RELAY_DIR", "CLAUDE_PERMISSION_MODE")
+PERMISSION_MODE_DEFAULT = "acceptEdits"
 
 
 def read_env(path):
@@ -29,13 +30,22 @@ def read_env(path):
     return values
 
 
+def _setting(key, env_path, environ):
+    return {**read_env(env_path), **environ}.get(key, "").strip()
+
+
 def relay_dir(env_path, environ=os.environ):
     """The relay folder as a full path, or '' if it isn't set.
 
     A relative path is resolved against the folder .env is in (the repository
     root), not the current folder.
     """
-    value = {**read_env(env_path), **environ}.get("RELAY_DIR", "").strip()
+    value = _setting("RELAY_DIR", env_path, environ)
     if not value:
         return ""
     return os.path.normpath(Path(env_path).parent / value)
+
+
+def permission_mode(env_path, environ=os.environ):
+    """The permission mode for runs, as written. It may not be an allowed one."""
+    return _setting("CLAUDE_PERMISSION_MODE", env_path, environ) or PERMISSION_MODE_DEFAULT

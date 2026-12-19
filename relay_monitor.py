@@ -4,9 +4,9 @@ Shows, for each session, the latest message in each direction, its status,
 how many messages are 'new', and a calm "quiet Nh" marker when a builder
 picked up its message but hasn't reported back for a while. Rings the
 system bell (once per message) when a new stop report lands in a
-to_architect folder. A Start button per session opens its builder in a
-terminal window, after a click and a confirmation. The window never takes
-focus and never writes to the relay.
+to_architect folder. A Start button per session runs its builder for one
+round of work, after a click and a confirmation; the row shows how the run is
+going. The window never takes focus and never writes to the relay.
 
 Start with relay_monitor.bat (pythonw, no console).
 """
@@ -26,6 +26,7 @@ TOOL_DIR = Path(__file__).resolve().parent
 ENV_PATH = TOOL_DIR / ".env"
 SETTINGS_PATH = TOOL_DIR / "settings.json"
 LAUNCH_LOG_PATH = TOOL_DIR / "launch_log.txt"
+LOGS_DIR = TOOL_DIR / "logs"  # one file per run
 
 DOT_IDLE = "#9aa0a6"
 DOT_BLINK = "#1e9e48"
@@ -34,6 +35,8 @@ HIGHLIGHT = "#ffe08a"
 QUIET_BG = "#d6e4f2"  # calm blue for the quiet marker, unlike the amber highlight
 QUIET_FG = "#2f5478"
 TOOLTIP_BG = "#ffffe1"
+RUN_FG = "#202124"
+RUN_FAILED_FG = DOT_ERROR
 
 # Table colours: the to_architect group is a slightly darker grey than to_builder.
 TABLE_BG = "#ffffff"
@@ -51,7 +54,10 @@ SESSION_MIN_WIDTH = 170
 QUIET_HEAD_BG = "#e6e6e6"
 QUIET_MIN_WIDTH = 70
 QUIET_COL = 1 + len(GROUPS) * len(SUBCOLUMNS)  # after both groups
-START_COL = QUIET_COL + 1  # last column: the Start buttons
+RUN_COL = QUIET_COL + 1
+RUN_MIN_WIDTH = 130
+START_COL, LOG_COL, STOP_COL = range(RUN_COL + 1, RUN_COL + 4)  # the buttons, last
+WATCH_MS = 1000  # how often to look whether a run has ended
 GROUP_GAP = 3  # white gap before each group, so the groups read as blocks
 
 
@@ -123,13 +129,14 @@ class RelayMonitor:
         self.settings = rc.load_settings(self.settings_path)
         self.announcer = rc.Announcer()
         self._after_id = None
-        self.launcher = launcher or rl.Launcher(LAUNCH_LOG_PATH)
+        self.launcher = launcher or rl.Launcher(LAUNCH_LOG_PATH, LOGS_DIR)
         self._relay_dir = ""
         self._sessions = []  # last scan, so a new quiet setting shows at once
+        self._mode = ""  # permission mode for runs, from the last check
         self._states = {}  # session folder name -> STATE.md fields, from the last scan
 
         root.title("Relay Monitor")
-        root.geometry("860x190")
+        root.geometry("1090x190")
         root.minsize(470, 130)
         root.report_callback_exception = self._on_tk_error
         self._build()
@@ -210,9 +217,13 @@ class RelayMonitor:
                 self.cells.columnconfigure(first + i, minsize=width)
         self._cell(0, QUIET_COL, "quiet", QUIET_HEAD_BG, font=heading, rowspan=2)
         self.cells.columnconfigure(QUIET_COL, minsize=QUIET_MIN_WIDTH)
-        self._cell(0, START_COL, "start", QUIET_HEAD_BG, font=heading, rowspan=2)
+        self._cell(0, RUN_COL, "run", QUIET_HEAD_BG, font=heading, rowspan=2)
+        self.cells.columnconfigure(RUN_COL, minsize=RUN_MIN_WIDTH)
+        self._cell(0, START_COL, "", QUIET_HEAD_BG, rowspan=2, columnspan=3)
         self._rows = []  # one list of cell Labels per session row
         self._buttons = []  # one Start button per session row
+        self._log_buttons = []
+        self._stop_buttons = []
         self._tooltips = []  # one per Start button: why it's disabled
 
         self.message = ttk.Label(root, text="", foreground=DOT_ERROR, padding=(6, 2))
@@ -241,6 +252,8 @@ class RelayMonitor:
             return HIGHLIGHT if arch_new else ARCH_BG
         if col == QUIET_COL:
             return QUIET_BG if quiet is not None else TABLE_BG
+        if col == RUN_COL:
+            return TABLE_BG
         return BLDR_BG
 
     # ------------------------------------------------------------ checking
@@ -267,6 +280,7 @@ class RelayMonitor:
         self.message.configure(text="")
         self._blink()
         self._relay_dir = relay_dir
+        self._mode = relay_env.permission_mode(self.env_path)
         self._sessions = sessions
         self._states = {session.name: self._read_state(session.name) for session in sessions}
         self._fill_table(sessions)
@@ -288,47 +302,62 @@ class RelayMonitor:
         self._schedule()
 
     def _fill_table(self, sessions):
-        ncols = QUIET_COL + 1
+        ncols = RUN_COL + 1
         now = time.time()
         while len(self._rows) > len(sessions):
             for label in self._rows.pop():
                 label.destroy()
-            self._buttons.pop().destroy()
+            for buttons in (self._buttons, self._log_buttons, self._stop_buttons):
+                buttons.pop().destroy()
             self._tooltips.pop()
         while len(self._rows) < len(sessions):
             row = 2 + len(self._rows)
             self._rows.append([self._cell(row, col, "", TABLE_BG,
                                           anchor="w" if col == 0 else "center")
                                for col in range(ncols)])
-            self._add_start_button(row)
-        for labels, button, tooltip, session in zip(self._rows, self._buttons,
-                                                    self._tooltips, sessions):
+            self._add_buttons(row)
+        for i, (labels, session) in enumerate(zip(self._rows, sessions)):
+            run = self.launcher.run_for(session.name)
+            run_state = run.state if run else None
             problem = self._start_problem(session)
-            button.state(["disabled" if problem else "!disabled"])
-            tooltip.text = problem or ""
+            self._enable(self._buttons[i], not problem)
+            self._tooltips[i].text = problem or ""
+            self._enable(self._log_buttons[i], self._newest_log(session.name) is not None)
+            self._enable(self._stop_buttons[i], run_state == "running")
             arch = session.folders["to_architect"]
             arch_new = arch is not None and arch.new_count > 0
             quiet = rc.quiet_hours(session, self.settings["quiet_hours"], now)
             values = ((session.name,) + folder_cells(arch)
                       + folder_cells(session.folders["to_builder"])
-                      + ("" if quiet is None else f"quiet {quiet}h",))
+                      + ("" if quiet is None else f"quiet {quiet}h",
+                         run.text() if run else ""))
             for col, (label, value) in enumerate(zip(labels, values)):
                 label.configure(text=value, bg=self._cell_bg(col, arch_new, quiet))
                 if col == QUIET_COL:
                     label.configure(fg=QUIET_FG)
+                elif col == RUN_COL:
+                    label.configure(fg=RUN_FAILED_FG if run_state == "failed" else RUN_FG)
         if not sessions:
             self.message.configure(text="No sessions found in the relay folder.",
                                    foreground="")
 
-    # ------------------------------------------------------------ starting
+    # ------------------------------------------------------------ runs
 
-    def _add_start_button(self, row):
+    def _add_buttons(self, row):
         index = len(self._buttons)
-        button = ttk.Button(self.cells, text="Start", width=6,
-                            command=lambda: self._start(index))
-        button.grid(row=row, column=START_COL, padx=4)
-        self._buttons.append(button)
-        self._tooltips.append(Tooltip(button))
+        for buttons, col, text, command in (
+                (self._buttons, START_COL, "Start", self._start),
+                (self._log_buttons, LOG_COL, "Log", self._open_log),
+                (self._stop_buttons, STOP_COL, "Stop", self._stop)):
+            button = ttk.Button(self.cells, text=text, width=len(text) + 1,
+                                command=lambda command=command: command(index))
+            button.grid(row=row, column=col, padx=2)
+            buttons.append(button)
+        self._tooltips.append(Tooltip(self._buttons[index]))
+
+    @staticmethod
+    def _enable(button, enabled):
+        button.state(["!disabled" if enabled else "disabled"])
 
     def _read_state(self, folder):
         return rl.read_state(os.path.join(self._relay_dir, folder, rl.STATE_FILE))
@@ -336,36 +365,82 @@ class RelayMonitor:
     def _start_problem(self, session):
         state = self._states.get(session.name)
         running = self.launcher.is_running(session.name, state and state["session_name"])
-        return rl.start_problem(session, state, running)
+        return rl.start_problem(session, state, running, self._mode)
 
     def _start(self, index):
-        """A click on a Start button: check again, ask, then open one terminal."""
+        """A click on a Start button: check again, ask, then start one run."""
         folder = self._sessions[index].name
         # The table can be as old as the check interval, so read this session again.
         session = rc.scan_session(self._relay_dir, folder)
         state = self._states[folder] = self._read_state(folder)
         self._sessions[index] = session
+        self._mode = mode = relay_env.permission_mode(self.env_path)
         problem = self._start_problem(session)
         if problem:
             self._fill_table(self._sessions)
-            self._show_start_error(f"{folder} wasn't started: {problem}")
+            self._show_run_error(f"{folder} wasn't started: {problem}")
             return
         name, work_folder = state["session_name"], state["work_folder"]
         if not messagebox.askyesno(
                 "Start session",
-                f"Start {name} in {work_folder}? Make sure this session isn't open "
-                "anywhere else (Antigravity or another terminal). Two windows on one "
-                "session can lose messages.", parent=self.root):
+                f"Run {name} in {work_folder} until it finishes? It runs without asking "
+                f"you about file edits (mode: {mode}). Commands on its ask list are "
+                "refused instead of asked. Make sure this session isn't open anywhere "
+                "else (Antigravity or a terminal).", parent=self.root):
             return
         try:
-            self.launcher.start(folder, name, work_folder)
+            self.launcher.start(folder, name, work_folder, mode)
         except rl.LogError as exc:
-            self._show_start_error(f"{name} was started, but not logged: {exc}")
+            self._show_run_error(f"{name} was started, but not added to launch_log.txt: {exc}")
+        except FileNotFoundError:
+            self._show_run_error(f"{name} couldn't be started: claude wasn't found. "
+                                   "Is it on your PATH?")
         except OSError as exc:
-            self._show_start_error(f"{name} couldn't be started: {exc}")
+            self._show_run_error(f"{name} couldn't be started: {exc}")
+        self._fill_table(self._sessions)
+        run = self.launcher.run_for(folder)
+        if run and run.state == "running":
+            self._watch(run)
+
+    def _watch(self, run):
+        """Check again as soon as a run ends, so its end time is right."""
+        if run.state == "running":
+            self.root.after(WATCH_MS, lambda: self._watch(run))
+        else:
+            self.check()
+
+    def _stop(self, index):
+        """A click on a Stop button: ask, then end that row's run."""
+        # Keep hold of this run: the table can change while the question is open.
+        run = self.launcher.run_for(self._sessions[index].name)
+        name = run.session_name
+        if not messagebox.askyesno(
+                "Stop session",
+                f"Stop {name}? It may be in the middle of a change. Its work so far is "
+                "saved in the session, but an unfinished edit may be left half-done.",
+                parent=self.root):
+            return
+        try:
+            run.stop()
+        except OSError as exc:
+            self._show_run_error(f"{name} couldn't be stopped: {exc}")
         self._fill_table(self._sessions)
 
-    def _show_start_error(self, text):
+    def _newest_log(self, folder):
+        state = self._states.get(folder)
+        return state and rl.newest_log(self.launcher.logs_dir, state["session_name"])
+
+    def _open_log(self, index):
+        path = self._newest_log(self._sessions[index].name)
+        if path is None:  # deleted since the last check
+            self._fill_table(self._sessions)
+            return
+        try:
+            os.startfile(path)
+        except OSError as exc:
+            self._show_run_error(f"Couldn't open {path.name}: {exc}")
+
+    def _show_run_error(self, text):
         self.message.configure(text=text, foreground=DOT_ERROR)
 
     # ------------------------------------------------------------ feedback

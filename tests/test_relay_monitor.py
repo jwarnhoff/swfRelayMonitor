@@ -4,6 +4,7 @@ import json
 import os
 import sys
 import tempfile
+import time
 import tkinter as tk
 import unittest
 from pathlib import Path
@@ -35,13 +36,16 @@ class WindowTest(unittest.TestCase):
         self.tmp = Path(self._tmp.name).resolve()
         self.root = tk.Tk()
         self.root.withdraw()
-        # A RELAY_DIR set on this machine would win over the test's .env.
+        # Settings in this machine's environment would win over the test's .env.
         patcher = mock.patch.dict(os.environ)
         patcher.start()
         self.addCleanup(patcher.stop)
         os.environ.pop("RELAY_DIR", None)
+        os.environ.pop("CLAUDE_PERMISSION_MODE", None)
 
     def tearDown(self):
+        for timer in self.root.tk.splitlist(self.root.tk.call("after", "info")):
+            self.root.after_cancel(timer)
         self.root.destroy()
         self._tmp.cleanup()
 
@@ -138,9 +142,9 @@ class RelayDirSettingTests(WindowTest):
 class OwnFilesTests(unittest.TestCase):
     def test_the_tools_files_are_next_to_the_script(self):
         folder = Path(rm.__file__).resolve().parent
-        self.assertEqual([rm.ENV_PATH, rm.SETTINGS_PATH, rm.LAUNCH_LOG_PATH],
+        self.assertEqual([rm.ENV_PATH, rm.SETTINGS_PATH, rm.LAUNCH_LOG_PATH, rm.LOGS_DIR],
                          [folder / ".env", folder / "settings.json",
-                          folder / "launch_log.txt"])
+                          folder / "launch_log.txt", folder / "logs"])
 
 
 class StartButtonTests(WindowTest):
@@ -171,23 +175,28 @@ class StartButtonTests(WindowTest):
               f"session_name: {name}\nwork_folder: {self.work}\n\n")
 
     def start(self):
-        launcher = rl.Launcher(self.tmp / "launch_log.txt", popen=self.popen)
+        launcher = rl.Launcher(self.tmp / "launch_log.txt", self.tmp / "logs",
+                               popen=self.popen)
         return self.open_window(launcher=launcher)
 
-    def enabled(self, monitor):
-        return not monitor._buttons[0].instate(["disabled"])
+    def enabled(self, monitor, buttons="_buttons"):
+        return not getattr(monitor, buttons)[0].instate(["disabled"])
+
+    def run_cell(self, monitor):
+        return monitor._rows[0][rm.RUN_COL]
 
     def test_click_and_yes_starts_the_session(self):
         monitor = self.start()
         self.assertTrue(self.enabled(monitor))
         monitor._buttons[0].invoke()
         self.assertEqual(self.questions, [
-            f"Start p18 in {self.work}? Make sure this session isn't open anywhere "
-            "else (Antigravity or another terminal). Two windows on one session can "
-            "lose messages."])
+            f"Run p18 in {self.work} until it finishes? It runs without asking you "
+            "about file edits (mode: acceptEdits). Commands on its ask list are refused "
+            "instead of asked. Make sure this session isn't open anywhere else "
+            "(Antigravity or a terminal)."])
         [(args, kwargs)] = self.popen.calls
-        self.assertEqual(args, ["cmd", "/k", "claude", "--resume", "p18",
-                                "check your relay inbox"])
+        self.assertEqual(args, ["claude", "-p", "--resume", "p18", "--permission-mode",
+                                "acceptEdits", "check your relay inbox"])
         self.assertEqual(kwargs["cwd"], str(self.work))
 
     def test_no_starts_nothing(self):
@@ -204,7 +213,7 @@ class StartButtonTests(WindowTest):
         monitor.check_now()
         self.assertEqual((self.questions, self.popen.calls), ([], []))
 
-    def test_disabled_until_the_terminal_is_closed(self):
+    def test_disabled_until_the_run_ends(self):
         monitor = self.start()
         monitor._buttons[0].invoke()
         self.assertFalse(self.enabled(monitor))
@@ -212,7 +221,7 @@ class StartButtonTests(WindowTest):
         monitor.check()
         self.assertFalse(self.enabled(monitor))
         self.assertEqual(len(self.popen.calls), 1)
-        self.popen.processes[0].close()
+        self.popen.processes[0].exit()
         monitor.check()
         self.assertTrue(self.enabled(monitor))
 
@@ -239,6 +248,91 @@ class StartButtonTests(WindowTest):
         monitor = self.start()
         monitor._buttons[0].invoke()
         self.assertIn("no console", monitor.message.cget("text"))
+
+    def test_missing_claude_is_explained(self):
+        self.popen.error = FileNotFoundError("no file")
+        monitor = self.start()
+        monitor._buttons[0].invoke()
+        self.assertIn("PATH", monitor.message.cget("text"))
+
+    def test_mode_from_env_file_is_used(self):
+        write(self.tmp / ".env", "RELAY_DIR=_relay\nCLAUDE_PERMISSION_MODE=plan\n")
+        self.start()._buttons[0].invoke()
+        self.assertIn("(mode: plan)", self.questions[0])
+        self.assertIn("plan", self.popen.calls[0][0])
+
+    def test_disallowed_mode_disables_start_and_says_why(self):
+        write(self.tmp / ".env",
+              "RELAY_DIR=_relay\nCLAUDE_PERMISSION_MODE=bypassPermissions\n")
+        monitor = self.start()
+        self.assertFalse(self.enabled(monitor))
+        self.assertIn("bypassPermissions", monitor._tooltips[0].text)
+
+    def test_mode_changed_since_the_last_check_is_not_started(self):
+        monitor = self.start()
+        write(self.tmp / ".env",
+              "RELAY_DIR=_relay\nCLAUDE_PERMISSION_MODE=bypassPermissions\n")
+        monitor._buttons[0].invoke()
+        self.assertEqual((self.questions, self.popen.calls), ([], []))
+
+    def test_run_column(self):
+        monitor = self.start()
+        self.assertEqual(self.run_cell(monitor).cget("text"), "")
+        monitor._buttons[0].invoke()
+        self.assertEqual(self.run_cell(monitor).cget("text"), "running 0m")
+        normal = self.run_cell(monitor).cget("fg")
+        self.popen.processes[0].exit(2)
+        monitor.check()
+        self.assertRegex(self.run_cell(monitor).cget("text"),
+                         r"^failed \d\d:\d\d \(exit 2\)$")
+        self.assertNotEqual(self.run_cell(monitor).cget("fg"), normal)
+        monitor._buttons[0].invoke()
+        self.popen.processes[1].exit(0)
+        monitor.check()
+        self.assertRegex(self.run_cell(monitor).cget("text"), r"^done \d\d:\d\d$")
+        self.assertEqual(self.run_cell(monitor).cget("fg"), normal)
+
+    def test_the_end_of_a_run_shows_without_waiting_for_a_check(self):
+        monitor = self.start()
+        monitor._buttons[0].invoke()
+        self.popen.processes[0].exit(0)
+        deadline = time.monotonic() + 5
+        while "done" not in self.run_cell(monitor).cget("text"):
+            self.assertLess(time.monotonic(), deadline, "still shown as running")
+            self.root.update()
+            time.sleep(0.02)
+
+    def test_stop_asks_then_ends_the_run(self):
+        monitor = self.start()
+        self.assertFalse(self.enabled(monitor, "_stop_buttons"))
+        monitor._buttons[0].invoke()
+        self.assertTrue(self.enabled(monitor, "_stop_buttons"))
+
+        self.answer = False
+        monitor._stop_buttons[0].invoke()
+        self.assertEqual(self.questions[-1],
+                         "Stop p18? It may be in the middle of a change. Its work so far "
+                         "is saved in the session, but an unfinished edit may be left "
+                         "half-done.")
+        self.assertFalse(self.popen.processes[0].terminated)
+
+        self.answer = True
+        monitor._stop_buttons[0].invoke()
+        self.assertTrue(self.popen.processes[0].terminated)
+        self.assertRegex(self.run_cell(monitor).cget("text"), r"^stopped \d\d:\d\d$")
+        self.assertFalse(self.enabled(monitor, "_stop_buttons"))
+
+    def test_log_opens_the_newest_log(self):
+        monitor = self.start()
+        self.assertFalse(self.enabled(monitor, "_log_buttons"))
+        write(self.tmp / "logs" / "p18_2026-01-31_090000.txt", "old")
+        newest = self.tmp / "logs" / "p18_2026-02-01_090000.txt"
+        write(newest, "new")
+        monitor.check()
+        self.assertTrue(self.enabled(monitor, "_log_buttons"))
+        with mock.patch.object(rm.os, "startfile") as startfile:
+            monitor._log_buttons[0].invoke()
+        startfile.assert_called_once_with(newest)
 
     def test_the_relay_is_not_changed(self):
         def snapshot():

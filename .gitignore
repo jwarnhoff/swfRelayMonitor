@@ -3,3 +3,4 @@ settings.json
 __pycache__/
 *.pyc
 launch_log.txt
+logs/
