@@ -32,30 +32,60 @@ status: new
 The message itself. The monitor never reads this part.
 ```
 
-## Install and start
+## What you need
 
-You need Windows and Python 3.12 or newer with tkinter (the python.org installer includes it). There are no packages to install. The Start button also needs [Claude Code](https://claude.com/claude-code), with `claude` on your PATH.
+Python 3.12 or newer with tkinter (the python.org installer for Windows includes it). There are no packages to install. The tool is made for Windows, and the Start button works only there. That button also needs [Claude Code](https://claude.com/claude-code), with `claude` on your PATH.
 
-1. Download or clone this repository.
-2. Copy `settings.example.json` to `settings.json`.
-3. In `settings.json`, set `relay_dir` to your relay folder. Write each backslash twice: `"C:\\path\\to\\relay"`.
-4. Double-click `relay_monitor.bat`.
+## Setup
 
-If `relay_dir` is missing or the folder doesn't exist, the window says so. It reads the setting again on every check, so you don't need to restart.
+1. Download or clone this repository. In its folder, copy `.env.example` to `.env`.
+
+   PowerShell:
+
+   ```
+   Copy-Item .env.example .env
+   ```
+
+   macOS/Linux:
+
+   ```
+   cp .env.example .env
+   ```
+
+2. Open `.env` and set `RELAY_DIR` to your relay folder. The path can be absolute:
+
+   ```
+   RELAY_DIR=C:\path\to\relay
+   ```
+
+   or relative to this repository's folder:
+
+   ```
+   RELAY_DIR=../relay
+   ```
+
+3. Start the tool: double-click `relay_monitor.bat`, or run `python relay_monitor.py`.
+
+`.env` is never committed (it's git-ignored), so your paths stay on your machine. `settings.json` is created by the tool; you don't need to make it.
+
+If `RELAY_DIR` is missing or the folder doesn't exist, the window says so. It reads `.env` again on every check, so you don't need to restart.
 
 To start it at login, press `Win+R`, open `shell:startup`, and put a shortcut to `relay_monitor.bat` there.
 
 ## Settings
 
-`settings.json` is git-ignored, so your paths stay on your machine.
+You set this one in `.env`. An environment variable with the same name takes priority.
 
 | Key | Meaning | Default |
 |---|---|---|
-| `relay_dir` | The relay folder to watch | none, must be set |
+| `RELAY_DIR` | The relay folder to watch | none, must be set |
+
+You change these in the window's top bar, and the tool saves them in `settings.json` (git-ignored):
+
+| Key | Meaning | Default |
+|---|---|---|
 | `interval_seconds` | Seconds between checks, 5 to 600 | 30 |
 | `quiet_hours` | Hours before a session counts as quiet, 1 to 24 | 3 |
-
-You can also change the last two in the window's top bar.
 
 ## What the window shows
 
