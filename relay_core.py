@@ -259,14 +259,24 @@ def clamp_quiet_hours(value):
     return max(QUIET_MIN, min(QUIET_MAX, value))
 
 
-def load_settings(path):
+def _read_settings_file(path):
+    """Everything in settings.json as a dict; empty if it's missing or broken."""
     try:
-        with open(path, "r", encoding="utf-8") as f:
+        with open(path, "r", encoding="utf-8-sig") as f:
             data = json.load(f)
-        if not isinstance(data, dict):
-            data = {}
     except (OSError, ValueError):
-        data = {}
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def load_relay_dir(path):
+    """The relay folder set in settings.json, or '' if it isn't set."""
+    value = _read_settings_file(path).get("relay_dir")
+    return value.strip() if isinstance(value, str) else ""
+
+
+def load_settings(path):
+    data = _read_settings_file(path)
     return {
         "interval_seconds": clamp_interval(data.get("interval_seconds", INTERVAL_DEFAULT)),
         "quiet_hours": clamp_quiet_hours(data.get("quiet_hours", QUIET_DEFAULT)),
@@ -274,7 +284,11 @@ def load_settings(path):
 
 
 def save_settings(path, settings):
-    """Write settings.json in the tool folder (never in the relay)."""
+    """Write settings.json in the tool folder (never in the relay).
+
+    Keys that aren't in settings, such as relay_dir, keep their saved value.
+    """
+    settings = {**_read_settings_file(path), **settings}
     try:
         with open(path, "w", encoding="utf-8") as f:
             json.dump(settings, f, indent=2)

@@ -9,6 +9,7 @@ to_architect folder. It never takes focus and never writes to the relay.
 Start with relay_monitor.bat (pythonw, no console).
 """
 
+import os
 import time
 import tkinter as tk
 from pathlib import Path
@@ -16,8 +17,6 @@ from tkinter import ttk
 
 import relay_core as rc
 
-RELAY_DIR = Path(r"C:\Users\Squanch\Documents\jkw_antigrav_cli_workarea"
-                 r"\Test_Project\Antigravity_Phases\_relay")
 SETTINGS_PATH = Path(__file__).resolve().parent / "settings.json"
 
 DOT_IDLE = "#9aa0a6"
@@ -52,6 +51,19 @@ def fmt_received(created):
     return time.strftime("%d %b %H:%M", time.localtime(created))
 
 
+def relay_dir_problem(relay_dir, settings_path):
+    """What's wrong with the relay_dir setting and how to fix it, or None."""
+    if not relay_dir:
+        problem = "The relay folder isn't set."
+    elif not os.path.isdir(relay_dir):
+        problem = f"The relay folder doesn't exist: {relay_dir}"
+    else:
+        return None
+    return (f'{problem}\nSet "relay_dir" in {settings_path}, for example '
+            '"C:\\\\path\\\\to\\\\relay" (write each \\ twice). '
+            "See settings.example.json.")
+
+
 def folder_cells(info):
     if info is None:  # session has no such folder
         return ("—", "", "", "")
@@ -62,9 +74,8 @@ def folder_cells(info):
 
 
 class RelayMonitor:
-    def __init__(self, root, relay_dir=RELAY_DIR, settings_path=SETTINGS_PATH):
+    def __init__(self, root, settings_path=SETTINGS_PATH):
         self.root = root
-        self.relay_dir = Path(relay_dir)
         self.settings_path = Path(settings_path)
         self.settings = rc.load_settings(self.settings_path)
         self.announcer = rc.Announcer()
@@ -157,6 +168,8 @@ class RelayMonitor:
 
         self.message = ttk.Label(root, text="", foreground=DOT_ERROR, padding=(6, 2))
         self.message.grid(row=2, column=0, sticky="ew")
+        self.message.bind("<Configure>", lambda e: self.message.configure(
+            wraplength=max(100, e.width - 12)))
 
     def _cell(self, row, col, text, bg, font=None, anchor="center", rowspan=1, columnspan=1):
         label = tk.Label(self.cells, text=text, bg=bg, anchor=anchor, padx=6, pady=2)
@@ -187,8 +200,14 @@ class RelayMonitor:
         """One read-only pass over the relay. Never raises."""
         now = time.strftime("%H:%M:%S")
         self.last_check.configure(text=f"Last check: {now}")
+        # Read every time, so setting relay_dir takes effect without a restart.
+        relay_dir = rc.load_relay_dir(self.settings_path)
+        problem = relay_dir_problem(relay_dir, self.settings_path)
+        if problem:
+            self._show_error(problem)
+            return
         try:
-            sessions = rc.scan_relay(self.relay_dir)
+            sessions = rc.scan_relay(relay_dir)
         except OSError as exc:
             self._show_error(f"Can't read relay folder: {exc.strerror or exc}")
             return

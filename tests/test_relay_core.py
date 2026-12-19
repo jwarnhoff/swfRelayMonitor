@@ -255,6 +255,31 @@ class SettingsTests(TempDirTest):
                 self.assertEqual(settings["interval_seconds"], 60)
 
 
+class RelayDirTests(TempDirTest):
+    def setUp(self):
+        super().setUp()
+        self.path = self.root / "settings.json"
+
+    def test_reads_relay_dir(self):
+        write(self.path, '{"relay_dir": "C:\\\\path\\\\to\\\\relay"}')
+        self.assertEqual(rc.load_relay_dir(self.path), "C:\\path\\to\\relay")
+
+    def test_missing_or_unusable_value_is_empty(self):
+        self.assertEqual(rc.load_relay_dir(self.path), "")  # no file
+        for text in ("{not json", "[]", "{}", '{"relay_dir": null}',
+                     '{"relay_dir": 5}', '{"relay_dir": "  "}'):
+            with self.subTest(text=text):
+                write(self.path, text)
+                self.assertEqual(rc.load_relay_dir(self.path), "")
+
+    def test_saving_other_settings_keeps_relay_dir(self):
+        write(self.path, '{"relay_dir": "X:/relay", "interval_seconds": 30}')
+        rc.save_settings(self.path, {"interval_seconds": 60, "quiet_hours": 4})
+        self.assertEqual(rc.load_relay_dir(self.path), "X:/relay")
+        self.assertEqual(rc.load_settings(self.path),
+                         {"interval_seconds": 60, "quiet_hours": 4})
+
+
 class QuietTests(TempDirTest):
     HOUR = 3600
 
