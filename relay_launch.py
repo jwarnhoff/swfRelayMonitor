@@ -16,7 +16,11 @@ import relay_core as rc
 
 STATE_FILE = "STATE.md"
 STATE_FIELDS = ("session_name", "work_folder")
-PROMPT = "check your relay inbox"
+# The monitor never writes to the relay, so the session itself has to report a problem.
+PROMPT = ("check your relay inbox. Nobody can answer questions during this run. "
+          "If you cannot complete the work, or something you need is refused, write to "
+          "the architect in your to_architect folder before you finish: say what stopped "
+          "you, what is done so far and what you need.")
 PERMISSION_MODES = ("default", "acceptEdits", "plan")
 STOP_WAIT_SECONDS = 5
 SESSION_NAME_RE = re.compile(r"[A-Za-z0-9_-]{1,64}")

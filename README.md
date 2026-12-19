@@ -108,13 +108,18 @@ The **quiet** column shows, for example, `quiet 4h` when a builder seems to have
 When a builder has a new message, **Start** runs its session for one round of work, after asking you to confirm. It runs exactly this, in the session's work folder:
 
 ```
-claude -p --resume <session_name> --permission-mode <mode> "check your relay inbox"
+claude -p --resume <session_name> --permission-mode <mode> "<instruction>"
 ```
+
+The instruction is:
+
+> check your relay inbox. Nobody can answer questions during this run. If you cannot complete the work, or something you need is refused, write to the architect in your to_architect folder before you finish: say what stopped you, what is done so far and what you need.
 
 `-p` is Claude Code's print mode. The session does its work without a window and closes itself when it's finished. Nobody is there to answer questions, so:
 
 - **Commands that need approval are refused instead of asked.** Check that the session's own Claude Code settings allow its normal commands, such as running tests and making git commits on its branch.
 - `CLAUDE_PERMISSION_MODE` in `.env` decides what else it may do. `acceptEdits` lets it edit files, `default` refuses edits that its settings don't allow, and `plan` only lets it read and plan. Any other value, including `bypassPermissions`, disables Start.
+- **If it can't do the work, it's told to write to the architect** saying why. The bell rings when that message arrives. For this, the session must be allowed to write to the relay folder: if that's outside its work folder, add it to `permissions.additionalDirectories` in the session's Claude Code settings. If a run fails before the session can write anything, only the **run** column and the log show it.
 - Claude Code skips its "do you trust this folder?" question in print mode, so only use Start with folders you trust.
 
 **Try it by hand once first.** From the session's work folder, run:

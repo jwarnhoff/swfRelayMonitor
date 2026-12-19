@@ -196,7 +196,7 @@ class StartButtonTests(WindowTest):
             "(Antigravity or a terminal)."])
         [(args, kwargs)] = self.popen.calls
         self.assertEqual(args, ["claude", "-p", "--resume", "p18", "--permission-mode",
-                                "acceptEdits", "check your relay inbox"])
+                                "acceptEdits", rl.PROMPT])
         self.assertEqual(kwargs["cwd"], str(self.work))
 
     def test_no_starts_nothing(self):

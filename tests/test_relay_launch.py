@@ -200,7 +200,12 @@ class LauncherTests(LauncherTest):
             self.assertTrue(self.start(mode="plan"))
         [(args, kwargs)] = self.popen.calls
         self.assertEqual(args, ["claude", "-p", "--resume", "p18",
-                                "--permission-mode", "plan", "check your relay inbox"])
+                                "--permission-mode", "plan",
+                                "check your relay inbox. Nobody can answer questions during "
+                                "this run. If you cannot complete the work, or something "
+                                "you need is refused, write to the architect in your "
+                                "to_architect folder before you finish: say what stopped "
+                                "you, what is done so far and what you need."])
         output = kwargs.pop("stdout")
         self.assertEqual(Path(output.name), self.logs / "p18_2026-01-31_143205.txt")
         self.assertTrue(output.closed)  # the monitor doesn't hold the log open
