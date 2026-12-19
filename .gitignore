@@ -4,3 +4,4 @@ __pycache__/
 *.pyc
 launch_log.txt
 logs/
+projects.json

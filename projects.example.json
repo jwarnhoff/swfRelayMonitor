@@ -1,0 +1,11 @@
+[
+  {
+    "name": "My project",
+    "relay_dir": "C:\\path\\to\\project\\_relay",
+    "repo_dir": "C:\\path\\to\\project"
+  },
+  {
+    "name": "Another project",
+    "relay_dir": "../another_project/_relay"
+  }
+]
