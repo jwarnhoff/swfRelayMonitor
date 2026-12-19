@@ -1,0 +1,230 @@
+"""Tests for the three actions that create things. Temporary folders only."""
+
+import os
+import re
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from unittest import mock
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+
+import relay_core as rc  # noqa: E402
+import relay_create as create  # noqa: E402
+import relay_launch as rl  # noqa: E402
+
+RULE_FILES = ["ARCHITECT.md", "ARCHITECT_STATE.md", "ROUTING.md"]
+
+
+def snapshot(folder):
+    """Every path under a folder, with the contents of files."""
+    return {p.relative_to(folder).as_posix(): p.read_bytes() if p.is_file() else None
+            for p in Path(folder).rglob("*")}
+
+
+class CreateTest(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name).resolve()
+
+
+class TemplateTests(unittest.TestCase):
+    def test_only_the_two_placeholders_are_used(self):
+        self.assertEqual(sorted(p.name for p in create.TEMPLATES_DIR.iterdir()), RULE_FILES)
+        for name in RULE_FILES:
+            with self.subTest(name=name):
+                text = (create.TEMPLATES_DIR / name).read_text(encoding="utf-8")
+                self.assertLessEqual(set(re.findall(r"\{\{.*?\}\}", text)),
+                                     {"{{PROJECT_NAME}}", "{{RELAY_PATH}}"})
+                self.assertIn("{{PROJECT_NAME}}", text)
+
+    def test_filling_does_not_fill_the_filled_in_text(self):
+        self.assertEqual(create.fill("{{PROJECT_NAME}} {{RELAY_PATH}}", "{{RELAY_PATH}}", "r"),
+                         "{{RELAY_PATH}} r")
+
+
+class CreateRelayTests(CreateTest):
+    def test_creates_the_three_filled_files_and_nothing_else(self):
+        relay = create.create_relay(self.root, "Demo & co")
+        self.assertEqual(relay, self.root / "_relay")
+        self.assertEqual(sorted(snapshot(self.root)),
+                         ["_relay"] + [f"_relay/{name}" for name in RULE_FILES])
+        for name in RULE_FILES:
+            with self.subTest(name=name):
+                text = (relay / name).read_text(encoding="utf-8")
+                self.assertIn("Demo & co", text)
+                self.assertNotIn("{{", text)
+                self.assertNotIn("}}", text)
+        self.assertIn(str(relay), (relay / "ARCHITECT.md").read_text(encoding="utf-8"))
+
+    def test_refuses_an_existing_relay_and_leaves_it_untouched(self):
+        (self.root / "_relay").mkdir()
+        (self.root / "_relay" / "mine.txt").write_text("x", encoding="utf-8")
+        before = snapshot(self.root)
+        with self.assertRaises(FileExistsError):
+            create.create_relay(self.root, "Demo")
+        self.assertEqual(snapshot(self.root), before)
+
+    def test_is_complete_before_it_gets_its_name(self):
+        seen = []
+        rename = os.rename
+
+        def watch(source, target):
+            seen.append((sorted(p.name for p in Path(source).iterdir()),
+                         Path(source).parent, Path(target).exists()))
+            rename(source, target)
+        with mock.patch.object(create.os, "rename", watch):
+            create.create_relay(self.root, "Demo")
+        self.assertEqual(seen, [(RULE_FILES, self.root, False)])
+
+    def test_failure_leaves_nothing_behind(self):
+        (self.root / "mine.txt").write_text("x", encoding="utf-8")
+        before = snapshot(self.root)
+        for target in ("rename", "write"):
+            patch = (mock.patch.object(create.os, "rename", side_effect=OSError("no"))
+                     if target == "rename" else
+                     mock.patch.object(create, "_write", side_effect=[None, OSError("full")]))
+            with self.subTest(target=target), patch, self.assertRaises(OSError):
+                create.create_relay(self.root, "Demo")
+            self.assertEqual(snapshot(self.root), before)
+
+    def test_start_line(self):
+        self.assertEqual(create.architect_start_line(self.root / "_relay"),
+                         f"Read {self.root / '_relay' / 'ARCHITECT.md'} and follow its "
+                         '"First time" steps.')
+
+
+class GitignoreTests(CreateTest):
+    def setUp(self):
+        super().setUp()
+        self.file = self.root / ".gitignore"
+
+    def add(self, before):
+        if before is not None:
+            self.file.write_bytes(before)
+        create.add_gitignore_line(self.root)
+        return self.file.read_bytes()
+
+    def test_creates_the_file_if_there_is_none(self):
+        self.assertEqual(self.add(None), b"_relay/*/\n")
+
+    def test_appends_and_keeps_other_lines_and_line_endings(self):
+        for before, after in ((b"a\n\n# b\n", b"a\n\n# b\n_relay/*/\n"),
+                              (b"a\r\nb\r\n", b"a\r\nb\r\n_relay/*/\r\n"),
+                              (b"a\nno newline \xe9", b"a\nno newline \xe9\n_relay/*/\n"),
+                              (b"_relay/\n#_relay/*/\n", b"_relay/\n#_relay/*/\n_relay/*/\n")):
+            with self.subTest(before=before):
+                self.assertEqual(self.add(before), after)
+
+    def test_is_never_added_twice(self):
+        for before in (b"_relay/*/\n", b"a\r\n_relay/*/\r\nb\r\n", b"_relay/*/"):
+            with self.subTest(before=before):
+                self.assertEqual(self.add(before), before)
+        self.add(b"a\n")
+        create.add_gitignore_line(self.root)
+        self.assertEqual(self.file.read_bytes().count(b"_relay/*/"), 1)
+
+    def test_utf16_file_is_refused(self):
+        before = "a\n".encode("utf-16")
+        with self.assertRaises(OSError):
+            self.add(before)
+        self.assertEqual(self.file.read_bytes(), before)
+
+    def test_state(self):
+        self.assertEqual(create.gitignore_state(self.root), "not git")
+        (self.root / ".git").write_text("gitdir: elsewhere", encoding="utf-8")  # a worktree
+        self.assertEqual(create.gitignore_state(self.root), "missing")
+        self.file.write_bytes(b"x\n_relay/*/\n")
+        self.assertEqual(create.gitignore_state(self.root), "present")
+
+
+class NewSessionTests(CreateTest):
+    def setUp(self):
+        super().setUp()
+        self.relay = self.root / "_relay"
+        self.relay.mkdir()
+        self.work = self.root / "work"
+        self.work.mkdir()
+
+    def create(self, folder="_docs_session", name="docs-1", work=None):
+        return create.create_session(self.relay, folder, name, str(work or self.work))
+
+    def problem(self, folder="_docs_session", name="docs-1", work=None):
+        return create.session_problem(self.relay, folder, name,
+                                      str(self.work) if work is None else work)
+
+    def test_creates_the_folders_and_state_file(self):
+        self.create()
+        self.assertEqual(sorted(snapshot(self.relay)),
+                         ["_docs_session", "_docs_session/STATE.md",
+                          "_docs_session/to_architect", "_docs_session/to_builder"])
+        state = self.relay / "_docs_session" / "STATE.md"
+        self.assertEqual(state.read_text(encoding="utf-8"),
+                         f"session_name: docs-1\nwork_folder: {self.work}\n\n"
+                         "Created by the Relay Monitor's New session button. The builder "
+                         "rewrites this file at each stop report; it keeps these two header "
+                         "lines.\n")
+
+    def test_the_monitor_finds_it_and_reads_its_state(self):
+        self.create()
+        self.assertEqual(rc.find_sessions(self.relay), ["_docs_session"])
+        self.assertEqual(rl.read_state(self.relay / "_docs_session" / "STATE.md"),
+                         {"session_name": "docs-1", "work_folder": str(self.work)})
+
+    def test_existing_folder_is_refused_and_untouched(self):
+        (self.relay / "_docs_session").mkdir()
+        (self.relay / "_docs_session" / "mine.txt").write_text("x", encoding="utf-8")
+        before = snapshot(self.relay)
+        self.assertIn("already exists", self.problem())
+        with self.assertRaises(FileExistsError):
+            self.create()
+        self.assertEqual(snapshot(self.relay), before)
+
+    def test_folder_name_rule(self):
+        for folder in ("_a_session", "_docs_2_session", "_" + "a" * 40 + "_session"):
+            with self.subTest(folder=folder):
+                self.assertIsNone(self.problem(folder=folder))
+        for folder in ("", "docs_session", "_session", "__session", "_Docs_session",
+                       "_docs", "_a b_session", "_" + "a" * 41 + "_session",
+                       "_../x_session", "_docs_session\n"):
+            with self.subTest(folder=folder):
+                self.assertIn("Folder name", self.problem(folder=folder))
+
+    def test_session_name_rule(self):
+        for name in ("", "a b", "x" * 65, "-p", "a\n"):
+            with self.subTest(name=name):
+                self.assertIn("Session name", self.problem(name=name))
+
+    def test_work_folder_rule(self):
+        for work in ("", str(self.root / "gone"), "relative"):
+            with self.subTest(work=work):
+                self.assertIn("Work folder", self.problem(work=work))
+
+    def test_invalid_input_creates_nothing(self):
+        with self.assertRaises(ValueError):
+            self.create(name="--dangerously-skip-permissions")
+        self.assertEqual(snapshot(self.relay), {})
+
+    def test_failure_partway_leaves_only_what_was_there(self):
+        (self.relay / "_old_session" / "to_builder").mkdir(parents=True)
+        before = snapshot(self.relay)
+        for patch in (mock.patch.object(create.os, "rename", side_effect=OSError("no")),
+                      mock.patch.object(create, "_write", side_effect=OSError("full"))):
+            with patch, self.assertRaises(OSError):
+                self.create()
+            self.assertEqual(snapshot(self.relay), before)
+
+    def test_a_half_made_session_is_not_listed(self):
+        (self.relay / (rc.TEMP_PREFIX + "x") / "to_builder").mkdir(parents=True)
+        self.assertEqual(rc.find_sessions(self.relay), [])
+
+    def test_whos_who_line(self):
+        self.assertEqual(create.whos_who_line("_docs_session"),
+                         "| `_docs_session` (<describe the session>) | "
+                         "`_docs_session/to_builder/` | `_docs_session/to_architect/` |")
+
+
+if __name__ == "__main__":
+    unittest.main()

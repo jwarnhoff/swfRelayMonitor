@@ -12,6 +12,7 @@ from pathlib import Path
 
 FOLDERS = ("to_architect", "to_builder")
 SKIP_SESSIONS = {"_to_delete"}
+TEMP_PREFIX = ".tmp_relay_monitor_"  # a folder relay_create.py is still filling
 VALID_STATUSES = {"new", "read", "done"}
 UNKNOWN = "?"
 
@@ -151,12 +152,13 @@ def find_sessions(relay_dir):
     """Session folder names, sorted. Raises OSError if the relay is unreadable.
 
     A session is a subfolder with a to_architect or to_builder folder.
-    _to_delete is always skipped.
+    _to_delete and folders that are still being made are always skipped.
     """
     names = []
     for entry in os.scandir(relay_dir):
         try:
-            if not entry.is_dir() or entry.name in SKIP_SESSIONS:
+            if (not entry.is_dir() or entry.name in SKIP_SESSIONS
+                    or entry.name.startswith(TEMP_PREFIX)):
                 continue
         except OSError:
             continue
@@ -269,10 +271,13 @@ def load_settings(path):
             data = {}
     except (OSError, ValueError):
         data = {}
-    return {
+    settings = {
         "interval_seconds": clamp_interval(data.get("interval_seconds", INTERVAL_DEFAULT)),
         "quiet_hours": clamp_quiet_hours(data.get("quiet_hours", QUIET_DEFAULT)),
     }
+    if isinstance(data.get("project"), str):  # the project shown last
+        settings["project"] = data["project"]
+    return settings
 
 
 def save_settings(path, settings):
