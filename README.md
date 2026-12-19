@@ -2,7 +2,7 @@
 
 A small Windows desktop window over a file-based relay between AI coding sessions.
 
-In this kind of relay, an "architect" session and one or more "builder" sessions work together by leaving each other Markdown files in a shared folder. Relay Monitor shows, for each session, the latest message in each direction and whether it has been read. It can also run a builder session for one round of work when a message is waiting for it.
+In this kind of relay, an "architect" session and one or more "builder" sessions work together by leaving each other Markdown files in a shared folder. Relay Monitor shows, for each session, the latest message in each direction and whether it has been read. It can also open a builder session in its own window for one round of work when a message is waiting for it.
 
 It is read-only: it never writes to the relay folder and never runs git. Nothing starts without your click.
 
@@ -105,35 +105,33 @@ The **quiet** column shows, for example, `quiet 4h` when a builder seems to have
 
 ## Running a session
 
-When a builder has a new message, **Start** runs its session for one round of work, after asking you to confirm. It runs exactly this, in the session's work folder:
+When a builder has a new message, **Start** opens its session in a new PowerShell window, after asking you to confirm. You can watch it work, answer its questions and approve commands, as in any Claude Code window. When the work is finished, the window closes itself.
+
+It runs this, in the session's work folder:
 
 ```
-claude -p --resume <session_name> --permission-mode <mode> "<instruction>"
+claude --resume <session_name> --permission-mode <mode> --settings <hook file> "<instruction>"
 ```
 
 The instruction is:
 
-> check your relay inbox. Nobody can answer questions during this run. If you cannot complete the work, or something you need is refused, write to the architect in your to_architect folder before you finish: say what stopped you, what is done so far and what you need.
+> check your relay inbox. The owner can see this window and answer questions in it. If there is nothing new, you are finished. If you cannot complete the work, write to the architect in your to_architect folder: say what stopped you, what is done so far and what you need. When you have finished, or have written to the architect because you cannot, end your last message with the line RELAY RUN COMPLETE, and this window closes by itself. Leave that line out while you are waiting for an answer.
 
-`-p` is Claude Code's print mode. The session does its work without a window and closes itself when it's finished. Nobody is there to answer questions, so:
+**How it closes:** the hook file adds one Claude Code hook, for this run only, next to the session's own settings. Each time Claude ends its turn, the hook saves Claude's message to the run's log. If the message ends with `RELAY RUN COMPLETE`, the window closes about five seconds later. After a question, it stays open and waits for you. If Claude forgets the line, the window also stays open: click **Stop**, or type `/exit`.
 
-- **Commands that need approval are refused instead of asked.** Check that the session's own Claude Code settings allow its normal commands, such as running tests and making git commits on its branch.
-- `CLAUDE_PERMISSION_MODE` in `.env` decides what else it may do. `acceptEdits` lets it edit files, `default` refuses edits that its settings don't allow, and `plan` only lets it read and plan. Any other value, including `bypassPermissions`, disables Start.
-- **If it can't do the work, it's told to write to the architect** saying why. The bell rings when that message arrives. For this, the session must be allowed to write to the relay folder: if that's outside its work folder, add it to `permissions.additionalDirectories` in the session's Claude Code settings. If a run fails before the session can write anything, only the **run** column and the log show it.
-- Claude Code skips its "do you trust this folder?" question in print mode, so only use Start with folders you trust.
-
-**Try it by hand once first.** From the session's work folder, run:
-
-```
-claude -p --resume <name> --permission-mode acceptEdits "check your relay inbox"
-```
+**Permissions:** `CLAUDE_PERMISSION_MODE` in `.env` decides what the session may do without asking you. `acceptEdits` lets it edit files in its work folder, `default` asks first, and `plan` only lets it read and plan. Any other value, including `bypassPermissions`, disables Start. If the relay is outside the session's work folder, add it to `permissions.additionalDirectories` in that folder's `.claude/settings.local.json`, so the session can write its reports without asking.
 
 ### The row
 
-The **run** column shows how the latest run is going: `running 12m`, `done 14:32`, `failed 14:32 (exit 1)` in red, or `stopped 14:32`. It stays until the next Start on that row.
+The **run** column shows how the latest run is going. It stays until the next Start on that row:
 
-- **Log** opens the session's latest log. Claude writes its answer at the end, so the log is usually empty until the run finishes.
-- **Stop** ends a run, after asking you to confirm. A command that Claude had already started, such as a test run, may still finish by itself.
+- `running 12m`: the window is open. It may be waiting for your answer.
+- `done 14:32`: the session finished, or you typed `/exit`.
+- `failed 14:32 (exit 1)`, in red: Claude ended with an error. The window stays open until you press a key, so you can read it.
+- `stopped 14:32`: you clicked Stop.
+- `closed 14:32`: you closed the window yourself.
+
+**Log** opens the session's latest log, with each of Claude's messages. **Stop** closes the window, after asking you to confirm. A command that Claude had already started, such as a test run, may still finish by itself.
 
 Logs are in `logs/` in this folder, one file per run: `<session_name>_<YYYY-MM-DD_HHMMSS>.txt`. Each start also adds a line to `launch_log.txt`: time, session name, folder, log file. Both are git-ignored.
 
@@ -149,12 +147,12 @@ work_folder: C:\path\to\project
 Start is enabled only when all of these are true. If it's disabled, point at it to see why.
 
 - The latest `to_builder` message is `new`.
-- `session_name` is 1 to 64 letters, digits, `_` or `-`, and doesn't start with `-` (Claude would read that as a flag).
+- `session_name` is the session's name or ID: 1 to 64 letters, digits, `_` or `-`, and doesn't start with `-` (Claude would read that as a flag).
 - `work_folder` is a full path to a folder that exists.
 - `CLAUDE_PERMISSION_MODE` is one of the allowed values.
-- No run the monitor started for that session is still going.
+- No window the monitor opened for that session is still open.
 
-Before you confirm, make sure the session isn't open anywhere else: two copies of one session can lose messages. The monitor only knows about runs it started since it was last opened. If you close it during a run, the run carries on in the background, but the monitor won't show it or be able to stop it.
+Before you confirm, make sure the session isn't open anywhere else: two copies of one session can lose messages. The monitor only knows about windows it opened since it was last started. If you close the monitor during a run, the session's window stays open and still closes itself when it's finished.
 
 ## Tests
 

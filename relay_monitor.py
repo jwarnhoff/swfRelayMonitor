@@ -4,9 +4,9 @@ Shows, for each session, the latest message in each direction, its status,
 how many messages are 'new', and a calm "quiet Nh" marker when a builder
 picked up its message but hasn't reported back for a while. Rings the
 system bell (once per message) when a new stop report lands in a
-to_architect folder. A Start button per session runs its builder for one
-round of work, after a click and a confirmation; the row shows how the run is
-going. The window never takes focus and never writes to the relay.
+to_architect folder. A Start button per session opens its builder in a
+window for one round of work, after a click and a confirmation; the row shows
+how the run is going. The window never takes focus and never writes to the relay.
 
 Start with relay_monitor.bat (pythonw, no console).
 """
@@ -383,20 +383,20 @@ class RelayMonitor:
         name, work_folder = state["session_name"], state["work_folder"]
         if not messagebox.askyesno(
                 "Start session",
-                f"Run {name} in {work_folder} until it finishes? It runs without asking "
-                f"you about file edits (mode: {mode}). Commands on its ask list are "
-                "refused instead of asked. Make sure this session isn't open anywhere "
-                "else (Antigravity or a terminal).", parent=self.root):
+                f"Run {folder} in {work_folder}? It opens in its own window, where you can "
+                "watch and answer its questions, and closes when the work is finished "
+                f"(mode: {mode}). Make sure this session isn't open anywhere else "
+                "(Antigravity or a terminal).", parent=self.root):
             return
         try:
             self.launcher.start(folder, name, work_folder, mode)
         except rl.LogError as exc:
-            self._show_run_error(f"{name} was started, but not added to launch_log.txt: {exc}")
+            self._show_run_error(f"{folder} was started, but not added to launch_log.txt: {exc}")
         except FileNotFoundError:
-            self._show_run_error(f"{name} couldn't be started: claude wasn't found. "
+            self._show_run_error(f"{folder} couldn't be started: PowerShell wasn't found. "
                                    "Is it on your PATH?")
         except OSError as exc:
-            self._show_run_error(f"{name} couldn't be started: {exc}")
+            self._show_run_error(f"{folder} couldn't be started: {exc}")
         self._fill_table(self._sessions)
         run = self.launcher.run_for(folder)
         if run and run.state == "running":
@@ -412,18 +412,18 @@ class RelayMonitor:
     def _stop(self, index):
         """A click on a Stop button: ask, then end that row's run."""
         # Keep hold of this run: the table can change while the question is open.
-        run = self.launcher.run_for(self._sessions[index].name)
-        name = run.session_name
+        folder = self._sessions[index].name
+        run = self.launcher.run_for(folder)
         if not messagebox.askyesno(
                 "Stop session",
-                f"Stop {name}? It may be in the middle of a change. Its work so far is "
+                f"Stop {folder}? It may be in the middle of a change. Its work so far is "
                 "saved in the session, but an unfinished edit may be left half-done.",
                 parent=self.root):
             return
         try:
             run.stop()
         except OSError as exc:
-            self._show_run_error(f"{name} couldn't be stopped: {exc}")
+            self._show_run_error(f"{folder} couldn't be stopped: {exc}")
         self._fill_table(self._sessions)
 
     def _newest_log(self, folder):

@@ -1,6 +1,7 @@
 """Tests for the Start button's logic. Nothing is really launched: the process
 start is replaced by a test double. They use temporary folders only."""
 
+import json
 import subprocess
 import sys
 import tempfile
@@ -23,24 +24,16 @@ def write(path, text):
 
 
 class FakeProcess:
-    """Stands in for a Popen object: running until it exits or is terminated."""
+    """Stands in for a Popen object: running until exit() is called."""
 
     def __init__(self):
         self.exit_code = None
-        self.terminated = False
 
     def poll(self):
         return self.exit_code
 
     def exit(self, code=0):
         self.exit_code = code
-
-    def terminate(self):
-        self.terminated = True
-        self.exit_code = 1
-
-    def wait(self, timeout=None):
-        return self.exit_code
 
 
 class FakePopen:
@@ -194,24 +187,37 @@ class LauncherTest(TempDirTest):
 
 
 class LauncherTests(LauncherTest):
-    def test_exact_command_folder_and_log_file(self):
+    def test_exact_command_folder_and_window(self):
         at = time.mktime((2026, 1, 31, 14, 32, 5, 0, 0, -1))
         with mock.patch.object(rl.time, "time", return_value=at):
             self.assertTrue(self.start(mode="plan"))
         [(args, kwargs)] = self.popen.calls
-        self.assertEqual(args, ["claude", "-p", "--resume", "p18",
-                                "--permission-mode", "plan",
-                                "check your relay inbox. Nobody can answer questions during "
-                                "this run. If you cannot complete the work, or something "
-                                "you need is refused, write to the architect in your "
-                                "to_architect folder before you finish: say what stopped "
-                                "you, what is done so far and what you need."])
-        output = kwargs.pop("stdout")
-        self.assertEqual(Path(output.name), self.logs / "p18_2026-01-31_143205.txt")
-        self.assertTrue(output.closed)  # the monitor doesn't hold the log open
-        self.assertEqual(kwargs, {"cwd": "work dir", "stdin": subprocess.DEVNULL,
-                                  "stderr": subprocess.STDOUT,
-                                  "creationflags": subprocess.CREATE_NO_WINDOW})
+        run = str(self.logs / "p18_2026-01-31_143205")
+        self.assertEqual(args, [
+            "powershell", "-NoProfile", "-ExecutionPolicy", "Bypass",
+            "-File", str(Path(rl.__file__).resolve().parent / "session_window.ps1"),
+            "-Title", "Relay: _s", "-Session", "p18", "-Mode", "plan",
+            "-Settings", run + ".json", "-Close", run + ".close", "-Prompt", rl.PROMPT])
+        self.assertEqual(kwargs, {"cwd": "work dir",
+                                  "creationflags": subprocess.CREATE_NEW_CONSOLE})
+
+    def test_instruction(self):
+        self.assertTrue(rl.PROMPT.startswith("check your relay inbox."))
+        self.assertIn("write to the architect in your to_architect folder", rl.PROMPT)
+        self.assertIn("If there is nothing new, you are finished.", rl.PROMPT)
+        self.assertIn(rl.DONE_LINE, rl.PROMPT)
+        self.assertNotIn('"', rl.PROMPT)  # PowerShell would lose a double quote
+
+    def test_settings_file_only_adds_the_end_of_turn_hook(self):
+        self.start()
+        args = self.popen.calls[0][0]
+        settings = args[args.index("-Settings") + 1]
+        close = args[args.index("-Close") + 1]
+        data = json.loads(Path(settings).read_text(encoding="utf-8"))
+        hook = {"type": "command", "command": rl.python_exe(),
+                "args": [str(Path(rl.__file__).resolve().parent / "stop_hook.py"),
+                         str(Path(close).with_suffix(".txt")), close]}
+        self.assertEqual(data, {"hooks": {"Stop": [{"hooks": [hook]}]}})
 
     def test_invalid_name_or_mode_is_never_launched(self):
         with self.assertRaises(ValueError):
@@ -255,7 +261,7 @@ class LauncherTests(LauncherTest):
         self.assertFalse(self.launcher.is_running("_s", "p18"))
         self.assertIsNone(self.launcher.run_for("_s"))
         self.assertFalse(self.log.exists())
-        self.assertIsNone(rl.newest_log(self.logs, "p18"))
+        self.assertEqual(list(self.logs.iterdir()), [])
 
     def test_launch_log_failure_still_counts_as_running(self):
         self.launcher = rl.Launcher(self.root, self.logs, popen=self.popen)  # a folder
@@ -299,17 +305,28 @@ class RunTests(LauncherTest):
         self.assertEqual(self.run_text(), "failed 14:32 (exit 3)")
         self.assertEqual(self.launcher.run_for("_s").state, "failed")
 
+    def test_window_closed_by_hand(self):
+        self.start()
+        self.popen.processes[0].exit(rl.WINDOW_CLOSED)
+        self.assertEqual(self.run_text(), "closed 14:32")
+
     def test_next_start_replaces_the_finished_state(self):
         self.start()
         self.popen.processes[0].exit(3)
         self.start()
         self.assertEqual(self.run_text(), "running 0m")
 
-    def test_stop_ends_only_that_rows_process(self):
+    def close_files(self):
+        return [p.name for p in self.logs.glob("*.close")]
+
+    def test_stop_closes_only_that_rows_window(self):
         self.start("_s", "p18")
         self.start("_t", "p19")
         self.assertTrue(self.launcher.run_for("_s").stop())
-        self.assertEqual([p.terminated for p in self.popen.processes], [True, False])
+        self.assertEqual(self.close_files(), ["p18_2026-01-31_143205.close"])
+        self.assertEqual((self.logs / self.close_files()[0]).read_text(), "stop")
+        self.assertEqual(self.run_text("_s"), "running 0m")  # until the window is gone
+        self.popen.processes[0].exit(0)
         self.assertEqual(self.run_text("_s"), "stopped 14:32")
         self.assertEqual(self.run_text("_t"), "running 0m")
 
@@ -317,7 +334,7 @@ class RunTests(LauncherTest):
         self.start()
         self.popen.processes[0].exit(0)
         self.assertFalse(self.launcher.run_for("_s").stop())
-        self.assertFalse(self.popen.processes[0].terminated)
+        self.assertEqual(self.close_files(), [])
         self.assertEqual(self.run_text(), "done 14:32")
 
 

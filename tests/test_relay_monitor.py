@@ -190,13 +190,12 @@ class StartButtonTests(WindowTest):
         self.assertTrue(self.enabled(monitor))
         monitor._buttons[0].invoke()
         self.assertEqual(self.questions, [
-            f"Run p18 in {self.work} until it finishes? It runs without asking you "
-            "about file edits (mode: acceptEdits). Commands on its ask list are refused "
-            "instead of asked. Make sure this session isn't open anywhere else "
+            f"Run _s in {self.work}? It opens in its own window, where you can watch "
+            "and answer its questions, and closes when the work is finished (mode: "
+            "acceptEdits). Make sure this session isn't open anywhere else "
             "(Antigravity or a terminal)."])
         [(args, kwargs)] = self.popen.calls
-        self.assertEqual(args, ["claude", "-p", "--resume", "p18", "--permission-mode",
-                                "acceptEdits", rl.PROMPT])
+        self.assertEqual(args[args.index("-Session") + 1], "p18")
         self.assertEqual(kwargs["cwd"], str(self.work))
 
     def test_no_starts_nothing(self):
@@ -249,7 +248,7 @@ class StartButtonTests(WindowTest):
         monitor._buttons[0].invoke()
         self.assertIn("no console", monitor.message.cget("text"))
 
-    def test_missing_claude_is_explained(self):
+    def test_missing_powershell_is_explained(self):
         self.popen.error = FileNotFoundError("no file")
         monitor = self.start()
         monitor._buttons[0].invoke()
@@ -311,14 +310,16 @@ class StartButtonTests(WindowTest):
         self.answer = False
         monitor._stop_buttons[0].invoke()
         self.assertEqual(self.questions[-1],
-                         "Stop p18? It may be in the middle of a change. Its work so far "
+                         "Stop _s? It may be in the middle of a change. Its work so far "
                          "is saved in the session, but an unfinished edit may be left "
                          "half-done.")
-        self.assertFalse(self.popen.processes[0].terminated)
+        self.assertEqual(list((self.tmp / "logs").glob("*.close")), [])
 
         self.answer = True
         monitor._stop_buttons[0].invoke()
-        self.assertTrue(self.popen.processes[0].terminated)
+        self.assertEqual(len(list((self.tmp / "logs").glob("*.close"))), 1)
+        self.popen.processes[0].exit(0)
+        monitor.check()
         self.assertRegex(self.run_cell(monitor).cget("text"), r"^stopped \d\d:\d\d$")
         self.assertFalse(self.enabled(monitor, "_stop_buttons"))
 

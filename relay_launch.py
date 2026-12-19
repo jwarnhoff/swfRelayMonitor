@@ -1,14 +1,17 @@
-"""The Start button's logic: runs a builder session for one round of work.
+"""The Start button's logic: opens a builder session in its own window.
 
-Reads two fields from a session's STATE.md and starts one fixed command,
-hidden, with its output in a log file. Nothing here writes to the relay; the
-only files written are the launch log and the run logs in the tool folder.
+Reads two fields from a session's STATE.md and starts one fixed command in a
+PowerShell window (session_window.ps1), which closes when the session says it's
+finished (stop_hook.py). Nothing here writes to the relay; the only files
+written are the launch log and the run files in the tool folder.
 """
 
 import itertools
+import json
 import os
 import re
 import subprocess
+import sys
 import time
 from pathlib import Path
 
@@ -16,13 +19,19 @@ import relay_core as rc
 
 STATE_FILE = "STATE.md"
 STATE_FIELDS = ("session_name", "work_folder")
+TOOL_DIR = Path(__file__).resolve().parent
+DONE_LINE = "RELAY RUN COMPLETE"  # the session ends its last message with this
 # The monitor never writes to the relay, so the session itself has to report a problem.
-PROMPT = ("check your relay inbox. Nobody can answer questions during this run. "
-          "If you cannot complete the work, or something you need is refused, write to "
-          "the architect in your to_architect folder before you finish: say what stopped "
-          "you, what is done so far and what you need.")
+# No double quotes in here: PowerShell would lose them.
+PROMPT = ("check your relay inbox. The owner can see this window and answer questions in "
+          "it. If there is nothing new, you are finished. If you cannot complete the work, "
+          "write to the architect in your to_architect folder: say what stopped you, what is "
+          "done so far and what you need. When you have finished, or have written to the "
+          "architect because you cannot, end your last message with the line "
+          f"{DONE_LINE}, and this window closes by itself. Leave that line out while you are "
+          "waiting for an answer.")
 PERMISSION_MODES = ("default", "acceptEdits", "plan")
-STOP_WAIT_SECONDS = 5
+WINDOW_CLOSED = 0xC000013A  # exit code when a console window is closed by hand
 SESSION_NAME_RE = re.compile(r"[A-Za-z0-9_-]{1,64}")
 
 
@@ -88,13 +97,29 @@ def start_problem(session, state, running, mode):
 
 # ---------------------------------------------------------------- launching
 
-def build_command(session_name, mode):
-    """The argument list. Print mode (-p) ends by itself when the work is done."""
+def python_exe():
+    """python.exe, also when the monitor itself runs in pythonw.exe."""
+    python = Path(sys.executable).with_name("python.exe")
+    return str(python if python.exists() else sys.executable)
+
+
+def build_command(folder, session_name, mode, settings_file, close_file):
+    """The argument list for the session's window."""
     if not valid_session_name(session_name):
         raise ValueError(f"invalid session name: {session_name!r}")
     if mode not in PERMISSION_MODES:
         raise ValueError(f"permission mode not allowed: {mode!r}")
-    return ["claude", "-p", "--resume", session_name, "--permission-mode", mode, PROMPT]
+    return ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass",
+            "-File", str(TOOL_DIR / "session_window.ps1"),
+            "-Title", f"Relay: {folder}", "-Session", session_name, "-Mode", mode,
+            "-Settings", str(settings_file), "-Close", str(close_file), "-Prompt", PROMPT]
+
+
+def hook_settings(log_file, close_file):
+    """Claude Code settings that add stop_hook.py to the session's own settings."""
+    hook = {"type": "command", "command": python_exe(),
+            "args": [str(TOOL_DIR / "stop_hook.py"), str(log_file), str(close_file)]}
+    return {"hooks": {"Stop": [{"hooks": [hook]}]}}
 
 
 def newest_log(logs_dir, session_name):
@@ -108,10 +133,11 @@ def newest_log(logs_dir, session_name):
 
 
 class Run:
-    """One started process and how it ended."""
+    """One session window and how it ended."""
 
-    def __init__(self, session_name, process, started):
+    def __init__(self, session_name, process, started, close_file):
         self.session_name = session_name
+        self._close_file = close_file  # creating it closes the window
         self._process = process
         self._started = started
         self._finished = None  # when its end was first seen
@@ -119,7 +145,7 @@ class Run:
 
     @property
     def state(self):
-        """'running', 'done', 'failed' or 'stopped'."""
+        """'running', 'done', 'failed', 'stopped' or 'closed' (by hand)."""
         code = self._process.poll()
         if code is None:
             return "running"
@@ -127,6 +153,8 @@ class Run:
             self._finished = time.time()
         if self._stopped:
             return "stopped"
+        if code == WINDOW_CLOSED:
+            return "closed"
         return "done" if code == 0 else "failed"
 
     def text(self):
@@ -137,15 +165,14 @@ class Run:
         return f"{text} (exit {self._process.poll()})" if state == "failed" else text
 
     def stop(self):
-        """End this run's process. Returns False if it had already ended."""
+        """Tell this run's window to close. Returns False if it had already ended.
+
+        It still counts as running until the window is gone, about a second later.
+        """
         if self.state != "running":
             return False
-        self._process.terminate()
+        self._close_file.write_text("stop", encoding="utf-8")
         self._stopped = True
-        try:
-            self._process.wait(timeout=STOP_WAIT_SECONDS)
-        except subprocess.TimeoutExpired:
-            pass  # still shown as running until it's gone
         return True
 
 
@@ -172,27 +199,28 @@ class Launcher:
                    for run_folder, run in self._runs.items())
 
     def start(self, folder, session_name, work_folder, mode):
-        """Start one hidden run. Returns False if one is still going.
+        """Open one session window. Returns False if one is still going.
 
         Raises OSError if it can't be started, LogError if only launch_log.txt failed.
         """
-        command = build_command(session_name, mode)
-        if self.is_running(folder, session_name):
-            return False
         started = time.time()
         local = time.localtime(started)
         log_file = self.logs_dir / f"{session_name}_{time.strftime('%Y-%m-%d_%H%M%S', local)}.txt"
+        settings_file = log_file.with_suffix(".json")
+        close_file = log_file.with_suffix(".close")
+        command = build_command(folder, session_name, mode, settings_file, close_file)
+        if self.is_running(folder, session_name):
+            return False
         self.logs_dir.mkdir(exist_ok=True)
+        settings = json.dumps(hook_settings(log_file, close_file), indent=2)
+        settings_file.write_text(settings, encoding="utf-8")
         try:
-            with open(log_file, "ab") as output:
-                # No stdin: in print mode claude would otherwise wait for piped input.
-                process = self._popen(command, cwd=work_folder, stdin=subprocess.DEVNULL,
-                                      stdout=output, stderr=subprocess.STDOUT,
-                                      creationflags=subprocess.CREATE_NO_WINDOW)
+            process = self._popen(command, cwd=work_folder,
+                                  creationflags=subprocess.CREATE_NEW_CONSOLE)
         except OSError:
-            log_file.unlink(missing_ok=True)  # nothing ran, so there's no log
+            settings_file.unlink(missing_ok=True)
             raise
-        self._runs[folder] = Run(session_name, process, started)
+        self._runs[folder] = Run(session_name, process, started, close_file)
         stamp = time.strftime("%Y-%m-%d %H:%M:%S", local)
         try:
             with open(self.log_path, "a", encoding="utf-8") as f:
