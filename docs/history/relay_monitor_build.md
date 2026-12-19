@@ -1,6 +1,6 @@
 # Build: Relay Monitor (a small read-only window)
 
-Please build this small tool, and nothing else. It is **not** part of Armitage: don't open, change or run anything in the Armitage project.
+Please build this small tool, and nothing else. It is **not** part of the main project: don't open, change or run anything in the main project.
 
 ## What it is
 
@@ -8,8 +8,8 @@ A small desktop window that watches the relay folder and shows, for each session
 
 ## Where
 
-- **Tool folder (create it):** `C:\Users\Squanch\Documents\jkw_antigrav_cli_workarea\Test_Project\factory_tools\relay_monitor\`
-- **Folder it watches (read-only):** `C:\Users\Squanch\Documents\jkw_antigrav_cli_workarea\Test_Project\Antigravity_Phases\_relay\`
+- **Tool folder (create it):** `C:\path\to\relay_monitor\`
+- **Folder it watches (read-only):** `C:\path\to\relay\`
 
 ## Rules
 
