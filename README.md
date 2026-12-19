@@ -24,7 +24,7 @@ It only reads message headers (up to the first blank line). It never writes to t
 Double-click `relay_monitor.bat`, or run:
 
 ```
-C:\Users\Squanch\Documents\jkw_antigrav_cli_workarea\Test_Project\factory_tools\relay_monitor\relay_monitor.bat
+\factory_tools\relay_monitor\relay_monitor.bat
 ```
 
 It needs the system Python (3.12 or newer, with tkinter). There's nothing to install.
@@ -40,7 +40,7 @@ To stop it starting at login, delete the shortcut from the Startup folder.
 ## Tests
 
 ```
-cd C:\Users\Squanch\Documents\jkw_antigrav_cli_workarea\Test_Project\factory_tools\relay_monitor
+cd ...\factory_tools\relay_monitor
 python -m unittest discover -s tests -v
 ```
 
