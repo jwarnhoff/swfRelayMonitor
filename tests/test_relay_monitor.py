@@ -54,7 +54,8 @@ class WindowTest(unittest.TestCase):
 
     def open_window(self, **kwargs):
         return rm.RelayMonitor(self.root, settings_path=self.tmp / "settings.json",
-                               env_path=self.tmp / ".env", **kwargs)
+                               env_path=self.tmp / ".env",
+                               projects_path=self.tmp / "projects.json", **kwargs)
 
 
 class BellTests(WindowTest):
@@ -142,9 +143,11 @@ class RelayDirSettingTests(WindowTest):
 class OwnFilesTests(unittest.TestCase):
     def test_the_tools_files_are_next_to_the_script(self):
         folder = Path(rm.__file__).resolve().parent
-        self.assertEqual([rm.ENV_PATH, rm.SETTINGS_PATH, rm.LAUNCH_LOG_PATH, rm.LOGS_DIR],
+        self.assertEqual([rm.ENV_PATH, rm.SETTINGS_PATH, rm.LAUNCH_LOG_PATH, rm.LOGS_DIR,
+                          rm.PROJECTS_PATH],
                          [folder / ".env", folder / "settings.json",
-                          folder / "launch_log.txt", folder / "logs"])
+                          folder / "launch_log.txt", folder / "logs",
+                          folder / "projects.json"])
 
 
 class StartButtonTests(WindowTest):
@@ -349,6 +352,257 @@ class StartButtonTests(WindowTest):
         self.start()._buttons[0].invoke()
         self.assertEqual(len(self.popen.calls), 1)
         self.assertEqual(snapshot(), before)
+
+
+class ProjectWindowTest(WindowTest):
+    """Two projects, A and B, each with a session named _s. Dialogs are test doubles."""
+
+    def setUp(self):
+        super().setUp()
+        self.popen = FakePopen()
+        self.asked = []
+        self.answers = []  # for askyesno, in order; True when it runs out
+        self.shown = []  # showerror, showinfo and show_line
+        for name in ("a", "b"):
+            session = self.tmp / name / "_relay" / "_s"
+            write(session / "to_builder" / "0001_architect_to_s.md", "status: new\n\n")
+            write(session / "STATE.md", f"session_name: {name}1\nwork_folder: {self.tmp}\n\n")
+        self.patch(rm.messagebox, "askyesno", self.ask)
+        for dialog in ("showerror", "showinfo"):
+            self.patch(rm.messagebox, dialog,
+                       lambda title, text, **kw: self.shown.append(text))
+        self.patch(rm.dialogs, "show_line",
+                   lambda parent, title, text, line: self.shown.append((text, line)))
+
+    def patch(self, owner, name, new):
+        patcher = mock.patch.object(owner, name, new)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def ask(self, title, text, **kwargs):
+        self.asked.append(text)
+        return self.answers.pop(0) if self.answers else True
+
+    def choose(self, folder, name=None):
+        self.patch(rm.filedialog, "askdirectory", lambda **kw: Path(folder).as_posix())
+        self.patch(rm.simpledialog, "askstring",
+                   lambda title, prompt, initialvalue="", **kw: name or initialvalue)
+
+    def two_projects(self):
+        write(self.tmp / "projects.json", json.dumps(
+            [{"name": "A", "relay_dir": "a/_relay"}, {"name": "B", "relay_dir": "b/_relay"}]))
+
+    def start(self):
+        launcher = rl.Launcher(self.tmp / "launch_log.txt", self.tmp / "logs",
+                               popen=self.popen)
+        return self.open_window(launcher=launcher)
+
+    def switch(self, monitor, name):
+        monitor.project_box.set(name)
+        monitor.project_box.event_generate("<<ComboboxSelected>>")
+
+    def run_text(self, monitor):
+        return monitor._rows[0][rm.RUN_COL].cget("text")
+
+
+class SwitchTests(ProjectWindowTest):
+    def test_env_only_set_up_is_one_default_project(self):
+        self.set_relay_dir("a/_relay")
+        monitor = self.start()
+        self.assertEqual(monitor.project_box["values"], ("default",))
+        self.assertEqual(monitor.project_box.get(), "default")
+        self.assertEqual(len(monitor._rows), 1)
+        self.assertFalse((self.tmp / "projects.json").exists())
+
+    def test_switching_scans_at_once_and_is_remembered(self):
+        self.two_projects()
+        write(self.tmp / "b" / "_relay" / "_t" / "to_builder" / "0001_x.md", "status: new\n\n")
+        monitor = self.start()
+        self.assertEqual((monitor.project_box.get(), len(monitor._rows)), ("A", 1))
+        self.switch(monitor, "B")
+        self.assertEqual(len(monitor._rows), 2)
+        self.assertEqual(self.start().project_box.get(), "B")
+
+    def test_a_run_in_another_project_is_kept(self):
+        self.two_projects()
+        monitor = self.start()
+        monitor._buttons[0].invoke()
+        self.assertEqual(self.run_text(monitor), "running 0m")
+
+        self.switch(monitor, "B")  # its session folder has the same name
+        self.assertEqual(self.run_text(monitor), "")
+        self.assertTrue(monitor._stop_buttons[0].instate(["disabled"]))
+        monitor._buttons[0].invoke()
+        self.assertEqual([c[0][c[0].index("-Session") + 1] for c in self.popen.calls],
+                         ["a1", "b1"])
+        self.popen.processes[1].exit(0)
+
+        self.switch(monitor, "A")
+        self.assertEqual(self.run_text(monitor), "running 0m")
+        monitor._stop_buttons[0].invoke()
+        self.assertTrue(list((self.tmp / "logs").glob("a1_*.close")))
+        self.assertEqual(list((self.tmp / "logs").glob("b1_*.close")), [])
+
+    def test_switching_to_an_unreadable_relay_leaves_no_old_rows(self):
+        write(self.tmp / "projects.json", json.dumps(
+            [{"name": "A", "relay_dir": "a/_relay"}, {"name": "Gone", "relay_dir": "gone"}]))
+        monitor = self.start()
+        self.switch(monitor, "Gone")
+        self.assertEqual(monitor._rows, [])
+        for part in (str(self.tmp / "gone"), "projects.json"):
+            self.assertIn(part, monitor.message.cget("text"))
+
+    def test_switching_does_not_ring_for_messages_already_there(self):
+        self.two_projects()
+        rings = []
+        self.root.bell = lambda: rings.append(1)
+        report = self.tmp / "b" / "_relay" / "_s" / "to_architect"
+        write(report / "0001_s_to_architect.md", stop_report())
+        monitor = self.start()
+        self.switch(monitor, "B")
+        self.assertEqual(rings, [])
+        self.switch(monitor, "A")
+        write(report / "0002_s_to_architect.md", stop_report())
+        self.switch(monitor, "B")
+        self.assertEqual(rings, [1])
+
+    def test_broken_registry_is_shown(self):
+        write(self.tmp / "projects.json", "{not json")
+        self.set_relay_dir("a/_relay")
+        monitor = self.start()
+        self.assertEqual(len(monitor._rows), 1)
+        self.assertIn("projects.json", monitor.message.cget("text"))
+
+
+class AddRelayTests(ProjectWindowTest):
+    def names(self, monitor):
+        return monitor.project_box["values"], monitor.project_box.get()
+
+    def test_add_existing_relay_keeps_the_env_project(self):
+        self.set_relay_dir("a/_relay")
+        monitor = self.start()
+        self.choose(self.tmp / "b" / "_relay")
+        monitor._add_existing_relay()
+        self.assertEqual(self.names(monitor), (("default", "b"), "b"))
+
+    def test_folder_without_a_relay_is_refused(self):
+        self.set_relay_dir("a/_relay")
+        monitor = self.start()
+        (self.tmp / "empty").mkdir()
+        self.choose(self.tmp / "empty")
+        monitor._add_existing_relay()
+        self.assertIn("ROUTING.md", self.shown[0])
+        self.assertFalse((self.tmp / "projects.json").exists())
+
+    def test_relay_already_in_the_list_is_only_switched_to(self):
+        self.two_projects()
+        before = (self.tmp / "projects.json").read_text(encoding="utf-8")
+        monitor = self.start()
+        self.choose(self.tmp / "b")
+        monitor._add_existing_relay()
+        self.assertEqual(self.names(monitor), (("A", "B"), "B"))
+        self.assertEqual((self.tmp / "projects.json").read_text(encoding="utf-8"), before)
+
+    def test_new_relay(self):
+        self.set_relay_dir("a/_relay")
+        monitor = self.start()
+        project = self.tmp / "new project"
+        (project / ".git").mkdir(parents=True)
+        self.choose(project, name="New one")
+        monitor._new_relay()
+        relay = project / "_relay"
+        self.assertEqual(sorted(p.name for p in relay.iterdir()),
+                         ["ARCHITECT.md", "ARCHITECT_STATE.md", "ROUTING.md"])
+        self.assertEqual((project / ".gitignore").read_text(encoding="utf-8"), "_relay/*/\n")
+        self.assertIn(str(relay), self.asked[0])
+        self.assertIn("\n_relay/*/\n", self.asked[1])
+        self.assertEqual(self.names(monitor), (("default", "New one"), "New one"))
+        saved = json.loads((self.tmp / "projects.json").read_text(encoding="utf-8"))
+        self.assertEqual(saved[1]["repo_dir"], str(project))
+        self.assertEqual(self.shown[-1][1],
+                         f'Read {relay / "ARCHITECT.md"} and follow its "First time" steps.')
+
+    def test_new_relay_outside_git_skips_gitignore_and_says_so(self):
+        monitor = self.start()
+        (self.tmp / "plain").mkdir()
+        self.choose(self.tmp / "plain")
+        monitor._new_relay()
+        self.assertEqual(len(self.asked), 1)
+        self.assertIn("isn't a git repository", self.shown[-1][0])
+        self.assertFalse((self.tmp / "plain" / ".gitignore").exists())
+
+    def test_saying_no_creates_nothing(self):
+        monitor = self.start()
+        project = self.tmp / "new"
+        (project / ".git").mkdir(parents=True)
+        self.choose(project)
+        self.answers = [False]
+        monitor._new_relay()
+        self.assertEqual([p.name for p in project.iterdir()], [".git"])
+        self.answers = [True, False]  # yes to the relay, no to .gitignore
+        monitor._new_relay()
+        self.assertEqual(sorted(p.name for p in project.iterdir()), [".git", "_relay"])
+
+    def test_existing_relay_is_offered_for_registering_instead(self):
+        monitor = self.start()
+        self.choose(self.tmp / "a")
+        monitor._new_relay()
+        self.assertIn("already", self.asked[0])
+        self.assertEqual(self.names(monitor), (("a",), "a"))
+        self.assertEqual([p.name for p in (self.tmp / "a" / "_relay").iterdir()], ["_s"])
+
+    def test_new_relay_is_not_started_with_a_broken_registry(self):
+        write(self.tmp / "projects.json", "{not json")
+        monitor = self.start()
+        (self.tmp / "new").mkdir()
+        self.choose(self.tmp / "new")
+        monitor._new_relay()
+        self.assertIn("projects.json", self.shown[0])
+        self.assertEqual(list((self.tmp / "new").iterdir()), [])
+
+
+class NewSessionWindowTests(ProjectWindowTest):
+    def open_dialog(self, monitor, *fields):
+        """Run the real dialog: fill in the fields and click Create once."""
+        def run(dialog):
+            for var, value in zip((dialog.folder, dialog.session_name, dialog.work_folder),
+                                  fields):
+                var.set(value)
+            dialog.create_button.invoke()
+            self.error = dialog.error.cget("text") if dialog.winfo_exists() else None
+            if dialog.winfo_exists():
+                dialog.destroy()
+        self.patch(rm.dialogs.NewSessionDialog, "run", run)
+        monitor._new_session()
+
+    def test_creates_the_session_in_the_current_project(self):
+        self.two_projects()
+        monitor = self.start()
+        self.switch(monitor, "B")
+        self.open_dialog(monitor, "_docs_session", "docs-1", self.tmp.as_posix())
+        self.assertIn("_docs_session", self.asked[0])
+        self.assertTrue((self.tmp / "b" / "_relay" / "_docs_session" / "to_builder").is_dir())
+        self.assertFalse((self.tmp / "a" / "_relay" / "_docs_session").exists())
+        self.assertEqual(monitor._rows[0][0].cget("text"), "_docs_session")
+        self.assertTrue(self.shown[-1][1].startswith("| `_docs_session` ("))
+        self.assertIn(f"work_folder: {self.tmp}\n",
+                      (self.tmp / "b" / "_relay" / "_docs_session" / "STATE.md")
+                      .read_text(encoding="utf-8"))
+
+    def test_problem_is_shown_and_nothing_is_created(self):
+        self.two_projects()
+        monitor = self.start()
+        self.open_dialog(monitor, "docs", "docs-1", str(self.tmp))
+        self.assertIn("Folder name", self.error)
+        self.assertEqual(self.asked, [])
+        self.answers = [False]
+        self.open_dialog(monitor, "_docs_session", "docs-1", str(self.tmp))
+        self.assertEqual([p.name for p in (self.tmp / "a" / "_relay").iterdir()], ["_s"])
+
+    def test_without_a_relay_it_says_so(self):
+        monitor = self.start()
+        monitor._new_session()
+        self.assertIn("relay", self.shown[0])
 
 
 if __name__ == "__main__":

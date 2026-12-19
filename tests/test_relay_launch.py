@@ -201,6 +201,11 @@ class LauncherTests(LauncherTest):
         self.assertEqual(kwargs, {"cwd": "work dir",
                                   "creationflags": subprocess.CREATE_NEW_CONSOLE})
 
+    def test_window_title_has_only_the_folder_name(self):
+        self.start(folder=str(self.root / "_relay" / "_docs_session"))
+        args = self.popen.calls[0][0]
+        self.assertEqual(args[args.index("-Title") + 1], "Relay: _docs_session")
+
     def test_instruction(self):
         self.assertTrue(rl.PROMPT.startswith("check your relay inbox."))
         self.assertIn("Stop only at the gates in your project rules", rl.PROMPT)

@@ -113,7 +113,7 @@ def build_command(folder, session_name, mode, settings_file, close_file):
         raise ValueError(f"permission mode not allowed: {mode!r}")
     return ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass",
             "-File", str(TOOL_DIR / "session_window.ps1"),
-            "-Title", f"Relay: {folder}", "-Session", session_name, "-Mode", mode,
+            "-Title", f"Relay: {os.path.basename(folder)}", "-Session", session_name, "-Mode", mode,
             "-Settings", str(settings_file), "-Close", str(close_file), "-Prompt", PROMPT]
 
 

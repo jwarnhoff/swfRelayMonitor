@@ -1,4 +1,4 @@
-"""Relay Monitor: a small read-only window over the relay folder.
+"""Relay Monitor: a small window over a project's relay folder.
 
 Shows, for each session, the latest message in each direction, its status,
 how many messages are 'new', and a calm "quiet Nh" marker when a builder
@@ -6,7 +6,10 @@ picked up its message but hasn't reported back for a while. Rings the
 system bell (once per message) when a new stop report lands in a
 to_architect folder. A Start button per session opens its builder in a
 window for one round of work, after a click and a confirmation; the row shows
-how the run is going. The window never takes focus and never writes to the relay.
+how the run is going. The window never takes focus.
+
+It can switch between projects, each with its own relay. It only writes to a relay
+or project when you create a new relay or a new session (see relay_create.py).
 
 Start with relay_monitor.bat (pythonw, no console).
 """
@@ -15,11 +18,14 @@ import os
 import time
 import tkinter as tk
 from pathlib import Path
-from tkinter import messagebox, ttk
+from tkinter import filedialog, messagebox, simpledialog, ttk
 
 import relay_core as rc
+import relay_create
+import relay_dialogs as dialogs
 import relay_env
 import relay_launch as rl
+import relay_projects as rp
 
 # The tool's own files are next to this script, wherever it's started from.
 TOOL_DIR = Path(__file__).resolve().parent
@@ -27,6 +33,7 @@ ENV_PATH = TOOL_DIR / ".env"
 SETTINGS_PATH = TOOL_DIR / "settings.json"
 LAUNCH_LOG_PATH = TOOL_DIR / "launch_log.txt"
 LOGS_DIR = TOOL_DIR / "logs"  # one file per run
+PROJECTS_PATH = TOOL_DIR / "projects.json"
 
 DOT_IDLE = "#9aa0a6"
 DOT_BLINK = "#1e9e48"
@@ -67,16 +74,17 @@ def fmt_received(created):
     return time.strftime("%d %b %H:%M", time.localtime(created))
 
 
-def relay_dir_problem(relay_dir, env_path):
-    """What's wrong with the RELAY_DIR setting and how to fix it, or None."""
-    if not relay_dir:
-        problem = "The relay folder isn't set."
-    elif not os.path.isdir(relay_dir):
-        problem = f"The relay folder doesn't exist: {relay_dir}"
-    else:
+def relay_problem(project, env_path, projects_path):
+    """What's wrong with the current project's relay folder and how to fix it, or None."""
+    if project and os.path.isdir(project.relay_dir):
         return None
-    return (f"{problem}\nCopy .env.example to .env (if you haven't yet) and set "
-            f"RELAY_DIR in it. Both are in {env_path.parent}")
+    if project and not project.from_env:
+        return (f"The relay folder of {project.name} doesn't exist: {project.relay_dir}\n"
+                f"Correct its relay_dir in {projects_path}")
+    problem = (f"The relay folder doesn't exist: {project.relay_dir}" if project
+               else "The relay folder isn't set.")
+    return (f"{problem}\nUse Add existing relay or New relay above. Or copy .env.example to "
+            f".env (if you haven't yet) and set RELAY_DIR in it. Both are in {env_path.parent}")
 
 
 def folder_cells(info):
@@ -122,22 +130,24 @@ class Tooltip:
 
 class RelayMonitor:
     def __init__(self, root, settings_path=SETTINGS_PATH, env_path=ENV_PATH,
-                 launcher=None):
+                 projects_path=PROJECTS_PATH, launcher=None):
         self.root = root
+        self.projects_path = Path(projects_path)
         self.env_path = Path(env_path)
         self.settings_path = Path(settings_path)
         self.settings = rc.load_settings(self.settings_path)
-        self.announcer = rc.Announcer()
+        self._announcers = {}  # relay folder -> its Announcer
         self._after_id = None
         self.launcher = launcher or rl.Launcher(LAUNCH_LOG_PATH, LOGS_DIR)
-        self._relay_dir = ""
+        self._project = None  # the rp.Project being shown
+        self._relay_dir = ""  # its relay folder
         self._sessions = []  # last scan, so a new quiet setting shows at once
         self._mode = ""  # permission mode for runs, from the last check
         self._states = {}  # session folder name -> STATE.md fields, from the last scan
 
         root.title("Relay Monitor")
-        root.geometry("1090x190")
-        root.minsize(470, 130)
+        root.geometry("1090x220")
+        root.minsize(470, 160)
         root.report_callback_exception = self._on_tk_error
         self._build()
 
@@ -149,10 +159,11 @@ class RelayMonitor:
     def _build(self):
         root = self.root
         root.columnconfigure(0, weight=1)
-        root.rowconfigure(1, weight=1)
+        root.rowconfigure(2, weight=1)
 
+        self._build_project_bar(root)
         bar = ttk.Frame(root, padding=(6, 4))
-        bar.grid(row=0, column=0, sticky="ew")
+        bar.grid(row=1, column=0, sticky="ew")
         bar.columnconfigure(2, weight=1)
 
         self.dot = tk.Canvas(bar, width=14, height=14, highlightthickness=0)
@@ -185,7 +196,7 @@ class RelayMonitor:
         ttk.Button(bar, text="Check now", command=self.check_now).grid(row=0, column=9)
 
         table = ttk.Frame(root)
-        table.grid(row=1, column=0, sticky="nsew", padx=6)
+        table.grid(row=2, column=0, sticky="nsew", padx=6)
         table.columnconfigure(0, weight=1)
         table.rowconfigure(0, weight=1)
 
@@ -227,9 +238,24 @@ class RelayMonitor:
         self._tooltips = []  # one per Start button: why it's disabled
 
         self.message = ttk.Label(root, text="", foreground=DOT_ERROR, padding=(6, 2))
-        self.message.grid(row=2, column=0, sticky="ew")
+        self.message.grid(row=3, column=0, sticky="ew")
         self.message.bind("<Configure>", lambda e: self.message.configure(
             wraplength=max(100, e.width - 12)))
+
+    def _build_project_bar(self, root):
+        bar = ttk.Frame(root, padding=(6, 4, 6, 0))
+        bar.grid(row=0, column=0, sticky="ew")
+        ttk.Label(bar, text="Project").grid(row=0, column=0, padx=(0, 4))
+        self.project_box = ttk.Combobox(bar, state="readonly", width=24)
+        self.project_box.grid(row=0, column=1, padx=(0, 8))
+        self.project_box.bind("<<ComboboxSelected>>", self._on_project_selected)
+        # Scrolling over the box must not switch projects.
+        self.project_box.bind("<MouseWheel>", lambda e: "break")
+        for i, (text, command) in enumerate((
+                ("Add existing relay…", self._add_existing_relay),
+                ("New relay…", self._new_relay),
+                ("New session…", self._new_session))):
+            ttk.Button(bar, text=text, command=command).grid(row=0, column=2 + i, padx=(0, 4))
 
     def _cell(self, row, col, text, bg, font=None, anchor="center", rowspan=1, columnspan=1):
         label = tk.Label(self.cells, text=text, bg=bg, anchor=anchor, padx=6, pady=2)
@@ -259,14 +285,19 @@ class RelayMonitor:
     # ------------------------------------------------------------ checking
 
     def check(self):
-        """One read-only pass over the relay. Never raises."""
+        """One read-only pass over the current project's relay. Never raises."""
         now = time.strftime("%H:%M:%S")
         self.last_check.configure(text=f"Last check: {now}")
-        # Read every time, so setting RELAY_DIR takes effect without a restart.
-        relay_dir = relay_env.relay_dir(self.env_path)
-        problem = relay_dir_problem(relay_dir, self.env_path)
+        # Read every time, so changed settings take effect without a restart.
+        registry_problem = self._load_projects()
+        relay_dir = self._project.relay_dir if self._project else ""
+        if relay_dir != self._relay_dir:  # never leave another project's rows behind
+            self._relay_dir = relay_dir
+            self._sessions, self._states = [], {}
+            self._fill_table([])
+        problem = relay_problem(self._project, self.env_path, self.projects_path)
         if problem:
-            self._show_error(problem)
+            self._show_error("\n".join(filter(None, (registry_problem, problem))))
             return
         try:
             sessions = rc.scan_relay(relay_dir)
@@ -279,12 +310,13 @@ class RelayMonitor:
 
         self.message.configure(text="")
         self._blink()
-        self._relay_dir = relay_dir
         self._mode = relay_env.permission_mode(self.env_path)
         self._sessions = sessions
         self._states = {session.name: self._read_state(session.name) for session in sessions}
         self._fill_table(sessions)
-        if self.announcer.check(sessions):
+        if registry_problem:
+            self._show_message(registry_problem)
+        if self._announcers.setdefault(relay_dir, rc.Announcer()).check(sessions):
             self.root.bell()
 
     def check_now(self):
@@ -317,7 +349,7 @@ class RelayMonitor:
                                for col in range(ncols)])
             self._add_buttons(row)
         for i, (labels, session) in enumerate(zip(self._rows, sessions)):
-            run = self.launcher.run_for(session.name)
+            run = self.launcher.run_for(self._key(session.name))
             run_state = run.state if run else None
             problem = self._start_problem(session)
             self._enable(self._buttons[i], not problem)
@@ -341,7 +373,187 @@ class RelayMonitor:
             self.message.configure(text="No sessions found in the relay folder.",
                                    foreground="")
 
+    # ------------------------------------------------------------ projects
+
+    def _load_projects(self):
+        """Read the project list again. Returns what's wrong with projects.json, or None."""
+        projects, problem = rp.load_projects(self.projects_path, self.env_path)
+        wanted = self.settings.get("project")
+        self._project = next((p for p in projects if p.name == wanted),
+                             projects[0] if projects else None)
+        self.project_box.configure(values=[p.name for p in projects])
+        self.project_box.set(self._project.name if self._project else "")
+        return problem
+
+    def _on_project_selected(self, _event):
+        self.project_box.selection_clear()
+        self._switch_to(self.project_box.get())
+
+    def _switch_to(self, name):
+        self.settings["project"] = name
+        saved = rc.save_settings(self.settings_path, self.settings)
+        self.check_now()
+        if not saved:
+            self._show_message("Couldn't save settings.json")
+
+    def _add_existing_relay(self):
+        folder = filedialog.askdirectory(parent=self.root, mustexist=True,
+                                         title="Choose a relay folder")
+        if not folder:
+            return
+        relay = rp.find_relay(folder)
+        if relay is None:
+            messagebox.showerror(
+                "Add existing relay", f"{os.path.normpath(folder)} isn't a relay. It has no "
+                "ROUTING.md and no session folder (one with to_architect or to_builder in it).",
+                parent=self.root)
+            return
+        self._register(relay)
+
+    def _register(self, relay):
+        """Add a relay that exists to the list, unless it's there already, and show it."""
+        projects, _ = rp.load_projects(self.projects_path, self.env_path)
+        project = rp.find_by_relay(projects, relay)
+        if project:
+            messagebox.showinfo("Add existing relay",
+                                f"This relay is already in the list, as {project.name}.",
+                                parent=self.root)
+            self._switch_to(project.name)
+            return
+        folder = Path(relay)
+        name = self._ask_project_name(
+            folder.parent.name if folder.name == relay_create.RELAY_NAME else folder.name)
+        if name:
+            self._add_project(name, relay)
+
+    def _add_project(self, name, relay, repo_dir=""):
+        try:
+            rp.add_project(self.projects_path, self.env_path, name, relay, repo_dir)
+        except rp.RegistryError as exc:
+            messagebox.showerror("Projects", f"{name} wasn't added to the list. {exc}",
+                                 parent=self.root)
+            return
+        self._switch_to(name)
+
+    def _ask_project_name(self, suggestion):
+        """A valid new project name, or None if the question was cancelled."""
+        projects, _ = rp.load_projects(self.projects_path, self.env_path)
+        while True:
+            name = simpledialog.askstring("Project name", "Name of this project:",
+                                          initialvalue=suggestion, parent=self.root)
+            if name is None:
+                return None
+            problem = rp.name_problem(name, projects)
+            if problem is None:
+                return name.strip()
+            messagebox.showerror("Project name", problem, parent=self.root)
+            suggestion = name
+
+    # ------------------------------------------------------------ creating
+
+    def _new_relay(self):
+        folder = filedialog.askdirectory(parent=self.root, mustexist=True,
+                                         title="Choose the project folder for the new relay")
+        if not folder:
+            return
+        project_dir = Path(os.path.normpath(folder))
+        relay = project_dir / relay_create.RELAY_NAME
+        if os.path.lexists(relay):
+            self._offer_existing(relay)
+            return
+        try:
+            rp.read_entries(self.projects_path)  # find out now, not after creating it
+        except rp.RegistryError as exc:
+            messagebox.showerror("New relay", f"Nothing was created. {exc}", parent=self.root)
+            return
+        name = self._ask_project_name(project_dir.name)
+        if not name:
+            return
+        if not messagebox.askyesno(
+                "New relay", f"Create a relay for {name}?\n\n{relay}\n\nIt will contain "
+                f"{', '.join(relay_create.RULE_FILES)}.", parent=self.root):
+            return
+        try:
+            relay_create.create_relay(project_dir, name)
+        except OSError as exc:
+            messagebox.showerror("New relay", f"The relay wasn't created: {exc}",
+                                 parent=self.root)
+            return
+        note = self._offer_gitignore_line(project_dir)
+        self._add_project(name, str(relay), str(project_dir))
+        dialogs.show_line(self.root, "Relay created",
+                          f"Created {relay}\n{note}\n\nTo start the architect, open a Claude "
+                          "chat that can read this folder and give it this line:",
+                          relay_create.architect_start_line(relay))
+
+    def _offer_existing(self, relay):
+        if not rp.is_relay(relay):
+            messagebox.showerror(
+                "New relay", f"{relay} already exists, but it isn't a relay: it has no "
+                "ROUTING.md and no session folder. Nothing was changed.", parent=self.root)
+        elif messagebox.askyesno(
+                "New relay", f"This project already has a relay:\n\n{relay}\n\nIt won't be "
+                "changed. Add it to the project list instead?", parent=self.root):
+            self._register(str(relay))
+
+    def _offer_gitignore_line(self, project_dir):
+        """Ask before adding the relay line to .gitignore. Returns what happened."""
+        line = relay_create.GITIGNORE_LINE
+        try:
+            state = relay_create.gitignore_state(project_dir)
+            if state == "not git":
+                return "The project folder isn't a git repository, so .gitignore was skipped."
+            if state == "present":
+                return f".gitignore already has the line {line}"
+            if not messagebox.askyesno(
+                    "New relay", f"Add this line to {project_dir / '.gitignore'}?\n\n{line}\n\n"
+                    "Git then ignores the session message folders, but keeps tracking the "
+                    "three rule files.", parent=self.root):
+                return f".gitignore wasn't changed. The line to add yourself is {line}"
+            relay_create.add_gitignore_line(project_dir)
+            return f"Added {line} to .gitignore."
+        except OSError as exc:
+            return f".gitignore wasn't changed: {exc}"
+
+    def _new_session(self):
+        if relay_problem(self._project, self.env_path, self.projects_path):
+            messagebox.showerror("New session", "There's no relay to add a session to. Choose a "
+                                 "project, or add a relay first.", parent=self.root)
+            return
+        relay = self._project.relay_dir
+        created = []
+
+        def create(folder, session_name, work_folder):
+            problem = relay_create.session_problem(relay, folder, session_name, work_folder)
+            if problem:
+                return problem
+            if not messagebox.askyesno(
+                    "New session", f"Create {folder} in this relay?\n\n"
+                    f"{os.path.join(relay, folder)}\n\nIt will contain to_architect, to_builder "
+                    "and STATE.md.", parent=dialog):
+                return ""
+            try:
+                relay_create.create_session(relay, folder, session_name, work_folder)
+            except (OSError, ValueError) as exc:
+                return f"The session wasn't created: {exc}"
+            created.append(folder)
+            return True
+
+        dialog = dialogs.NewSessionDialog(self.root, self._project.repo_dir, create)
+        dialog.run()
+        if created:
+            self.check_now()
+            dialogs.show_line(self.root, "Session created",
+                              f"Created {created[0]}.\n\nGive the architect this line for the "
+                              "\"Who's who\" table in ROUTING.md. Replace the part in angle "
+                              "brackets with what the session does.",
+                              relay_create.whos_who_line(created[0]))
+
     # ------------------------------------------------------------ runs
+
+    def _key(self, folder):
+        """How the launcher knows a session: two projects can have the same folder name."""
+        return os.path.join(self._relay_dir, folder)
 
     def _add_buttons(self, row):
         index = len(self._buttons)
@@ -364,21 +576,22 @@ class RelayMonitor:
 
     def _start_problem(self, session):
         state = self._states.get(session.name)
-        running = self.launcher.is_running(session.name, state and state["session_name"])
+        running = self.launcher.is_running(self._key(session.name), state and state["session_name"])
         return rl.start_problem(session, state, running, self._mode)
 
     def _start(self, index):
         """A click on a Start button: check again, ask, then start one run."""
         folder = self._sessions[index].name
+        relay_dir, key = self._relay_dir, self._key(folder)
         # The table can be as old as the check interval, so read this session again.
-        session = rc.scan_session(self._relay_dir, folder)
+        session = rc.scan_session(relay_dir, folder)
         state = self._states[folder] = self._read_state(folder)
         self._sessions[index] = session
         self._mode = mode = relay_env.permission_mode(self.env_path)
         problem = self._start_problem(session)
         if problem:
             self._fill_table(self._sessions)
-            self._show_run_error(f"{folder} wasn't started: {problem}")
+            self._show_message(f"{folder} wasn't started: {problem}")
             return
         name, work_folder = state["session_name"], state["work_folder"]
         if not messagebox.askyesno(
@@ -389,16 +602,16 @@ class RelayMonitor:
                 "(Antigravity or a terminal).", parent=self.root):
             return
         try:
-            self.launcher.start(folder, name, work_folder, mode)
+            self.launcher.start(key, name, work_folder, mode)
         except rl.LogError as exc:
-            self._show_run_error(f"{folder} was started, but not added to launch_log.txt: {exc}")
+            self._show_message(f"{folder} was started, but not added to launch_log.txt: {exc}")
         except FileNotFoundError:
-            self._show_run_error(f"{folder} couldn't be started: PowerShell wasn't found. "
+            self._show_message(f"{folder} couldn't be started: PowerShell wasn't found. "
                                    "Is it on your PATH?")
         except OSError as exc:
-            self._show_run_error(f"{folder} couldn't be started: {exc}")
+            self._show_message(f"{folder} couldn't be started: {exc}")
         self._fill_table(self._sessions)
-        run = self.launcher.run_for(folder)
+        run = self.launcher.run_for(key)
         if run and run.state == "running":
             self._watch(run)
 
@@ -413,7 +626,7 @@ class RelayMonitor:
         """A click on a Stop button: ask, then end that row's run."""
         # Keep hold of this run: the table can change while the question is open.
         folder = self._sessions[index].name
-        run = self.launcher.run_for(folder)
+        run = self.launcher.run_for(self._key(folder))
         if not messagebox.askyesno(
                 "Stop session",
                 f"Stop {folder}? It may be in the middle of a change. Its work so far is "
@@ -423,7 +636,7 @@ class RelayMonitor:
         try:
             run.stop()
         except OSError as exc:
-            self._show_run_error(f"{folder} couldn't be stopped: {exc}")
+            self._show_message(f"{folder} couldn't be stopped: {exc}")
         self._fill_table(self._sessions)
 
     def _newest_log(self, folder):
@@ -438,9 +651,9 @@ class RelayMonitor:
         try:
             os.startfile(path)
         except OSError as exc:
-            self._show_run_error(f"Couldn't open {path.name}: {exc}")
+            self._show_message(f"Couldn't open {path.name}: {exc}")
 
-    def _show_run_error(self, text):
+    def _show_message(self, text):
         self.message.configure(text=text, foreground=DOT_ERROR)
 
     # ------------------------------------------------------------ feedback
