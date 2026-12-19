@@ -18,10 +18,14 @@ from pathlib import Path
 from tkinter import messagebox, ttk
 
 import relay_core as rc
+import relay_env
 import relay_launch as rl
 
-SETTINGS_PATH = Path(__file__).resolve().parent / "settings.json"
-LAUNCH_LOG_PATH = SETTINGS_PATH.with_name("launch_log.txt")
+# The tool's own files are next to this script, wherever it's started from.
+TOOL_DIR = Path(__file__).resolve().parent
+ENV_PATH = TOOL_DIR / ".env"
+SETTINGS_PATH = TOOL_DIR / "settings.json"
+LAUNCH_LOG_PATH = TOOL_DIR / "launch_log.txt"
 
 DOT_IDLE = "#9aa0a6"
 DOT_BLINK = "#1e9e48"
@@ -57,17 +61,16 @@ def fmt_received(created):
     return time.strftime("%d %b %H:%M", time.localtime(created))
 
 
-def relay_dir_problem(relay_dir, settings_path):
-    """What's wrong with the relay_dir setting and how to fix it, or None."""
+def relay_dir_problem(relay_dir, env_path):
+    """What's wrong with the RELAY_DIR setting and how to fix it, or None."""
     if not relay_dir:
         problem = "The relay folder isn't set."
     elif not os.path.isdir(relay_dir):
         problem = f"The relay folder doesn't exist: {relay_dir}"
     else:
         return None
-    return (f'{problem}\nSet "relay_dir" in {settings_path}, for example '
-            '"C:\\\\path\\\\to\\\\relay" (write each \\ twice). '
-            "See settings.example.json.")
+    return (f"{problem}\nCopy .env.example to .env (if you haven't yet) and set "
+            f"RELAY_DIR in it. Both are in {env_path.parent}")
 
 
 def folder_cells(info):
@@ -112,8 +115,10 @@ class Tooltip:
 
 
 class RelayMonitor:
-    def __init__(self, root, settings_path=SETTINGS_PATH, launcher=None):
+    def __init__(self, root, settings_path=SETTINGS_PATH, env_path=ENV_PATH,
+                 launcher=None):
         self.root = root
+        self.env_path = Path(env_path)
         self.settings_path = Path(settings_path)
         self.settings = rc.load_settings(self.settings_path)
         self.announcer = rc.Announcer()
@@ -244,9 +249,9 @@ class RelayMonitor:
         """One read-only pass over the relay. Never raises."""
         now = time.strftime("%H:%M:%S")
         self.last_check.configure(text=f"Last check: {now}")
-        # Read every time, so setting relay_dir takes effect without a restart.
-        relay_dir = rc.load_relay_dir(self.settings_path)
-        problem = relay_dir_problem(relay_dir, self.settings_path)
+        # Read every time, so setting RELAY_DIR takes effect without a restart.
+        relay_dir = relay_env.relay_dir(self.env_path)
+        problem = relay_dir_problem(relay_dir, self.env_path)
         if problem:
             self._show_error(problem)
             return

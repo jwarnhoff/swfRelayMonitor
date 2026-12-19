@@ -1,5 +1,4 @@
 {
-  "relay_dir": "C:\\path\\to\\relay",
   "interval_seconds": 30,
   "quiet_hours": 3
 }

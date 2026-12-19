@@ -1,6 +1,7 @@
 """Tests for the window. They use temporary folders only, never the real relay."""
 
 import json
+import os
 import sys
 import tempfile
 import tkinter as tk
@@ -26,28 +27,47 @@ def stop_report(status="new"):
     return f"from: _s\nto: architect\nstatus: {status}\n\nbody\n"
 
 
-class BellTests(unittest.TestCase):
+class WindowTest(unittest.TestCase):
+    """A hidden window whose .env and settings.json are in a temporary folder."""
+
     def setUp(self):
         self._tmp = tempfile.TemporaryDirectory()
-        self.relay = Path(self._tmp.name) / "_relay"
-        self.arch = self.relay / "_s" / "to_architect"
+        self.tmp = Path(self._tmp.name).resolve()
         self.root = tk.Tk()
         self.root.withdraw()
+        # A RELAY_DIR set on this machine would win over the test's .env.
+        patcher = mock.patch.dict(os.environ)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        os.environ.pop("RELAY_DIR", None)
+
+    def tearDown(self):
+        self.root.destroy()
+        self._tmp.cleanup()
+
+    def set_relay_dir(self, relay_dir):
+        write(self.tmp / ".env", f"RELAY_DIR={relay_dir}\n")
+
+    def open_window(self, **kwargs):
+        return rm.RelayMonitor(self.root, settings_path=self.tmp / "settings.json",
+                               env_path=self.tmp / ".env", **kwargs)
+
+
+class BellTests(WindowTest):
+    def setUp(self):
+        super().setUp()
+        self.relay = self.tmp / "_relay"
+        self.arch = self.relay / "_s" / "to_architect"
         self.rings = 0
 
         def bell(*args, **kwargs):
             self.rings += 1
         self.root.bell = bell
 
-    def tearDown(self):
-        self.root.destroy()
-        self._tmp.cleanup()
-
     def start(self):
         self.relay.mkdir(exist_ok=True)
-        settings = Path(self._tmp.name) / "settings.json"
-        write(settings, json.dumps({"relay_dir": str(self.relay)}))
-        return rm.RelayMonitor(self.root, settings_path=settings)
+        self.set_relay_dir(self.relay)
+        return self.open_window()
 
     def test_each_new_message_rings_the_bell_exactly_once(self):
         write(self.arch / "0001_s_to_architect.md", stop_report())
@@ -83,62 +103,58 @@ class BellTests(unittest.TestCase):
         self.assertEqual(windows, [])
 
 
-class RelayDirSettingTests(unittest.TestCase):
-    def setUp(self):
-        self._tmp = tempfile.TemporaryDirectory()
-        self.tmp = Path(self._tmp.name)
-        self.settings = self.tmp / "settings.json"
-        self.root = tk.Tk()
-        self.root.withdraw()
+class RelayDirSettingTests(WindowTest):
+    def test_missing_env_file_shows_how_to_set_it(self):
+        text = self.open_window().message.cget("text")
+        for part in (".env.example", "RELAY_DIR", str(self.tmp)):
+            self.assertIn(part, text)
 
-    def tearDown(self):
-        self.root.destroy()
-        self._tmp.cleanup()
-
-    def start(self):
-        return rm.RelayMonitor(self.root, settings_path=self.settings)
-
-    def set_relay_dir(self, relay_dir):
-        write(self.settings, json.dumps({"relay_dir": str(relay_dir)}))
-
-    def test_missing_setting_shows_how_to_set_it(self):
-        text = self.start().message.cget("text")
-        self.assertIn("relay_dir", text)
-        self.assertIn(str(self.settings), text)
+    def test_env_file_without_relay_dir_shows_how_to_set_it(self):
+        write(self.tmp / ".env", "# nothing set\n")
+        self.assertIn("RELAY_DIR", self.open_window().message.cget("text"))
 
     def test_folder_that_does_not_exist_is_named(self):
-        self.set_relay_dir(self.tmp / "nowhere")
-        text = self.start().message.cget("text")
-        self.assertIn(str(self.tmp / "nowhere"), text)
-        self.assertIn(str(self.settings), text)
+        self.set_relay_dir("nowhere")
+        text = self.open_window().message.cget("text")
+        for part in (str(self.tmp / "nowhere"), ".env.example", "RELAY_DIR"):
+            self.assertIn(part, text)
 
     def test_relay_dir_set_while_running_is_picked_up(self):
-        monitor = self.start()
+        monitor = self.open_window()
         write(self.tmp / "_relay" / "_s" / "to_architect" / "0001_s_to_architect.md",
               stop_report())
-        self.set_relay_dir(self.tmp / "_relay")
+        self.set_relay_dir("_relay")
         monitor.check()
         self.assertEqual(monitor.message.cget("text"), "")
         self.assertEqual(monitor._rows[0][0].cget("text"), "_s")
 
+    def test_relay_dir_in_an_old_settings_file_is_ignored(self):
+        relay = self.tmp / "_relay"
+        relay.mkdir()
+        write(self.tmp / "settings.json", json.dumps({"relay_dir": str(relay)}))
+        self.assertIn("isn't set", self.open_window().message.cget("text"))
 
-class StartButtonTests(unittest.TestCase):
+
+class OwnFilesTests(unittest.TestCase):
+    def test_the_tools_files_are_next_to_the_script(self):
+        folder = Path(rm.__file__).resolve().parent
+        self.assertEqual([rm.ENV_PATH, rm.SETTINGS_PATH, rm.LAUNCH_LOG_PATH],
+                         [folder / ".env", folder / "settings.json",
+                          folder / "launch_log.txt"])
+
+
+class StartButtonTests(WindowTest):
     """The process start and the confirmation dialog are test doubles."""
 
     def setUp(self):
-        self._tmp = tempfile.TemporaryDirectory()
-        self.tmp = Path(self._tmp.name)
+        super().setUp()
         self.session = self.tmp / "_relay" / "_s"
         self.work = self.tmp / "work"
         self.work.mkdir()
         self.inbox = self.session / "to_builder" / "0001_architect_to_s.md"
         write(self.inbox, "status: new\n\nbody\n")
         self.set_state()
-        write(self.tmp / "settings.json",
-              json.dumps({"relay_dir": str(self.tmp / "_relay")}))
-
-        self.root = tk.Tk()
-        self.root.withdraw()
+        self.set_relay_dir(self.tmp / "_relay")
         self.popen = FakePopen()
         self.questions = []
         self.answer = True
@@ -150,18 +166,13 @@ class StartButtonTests(unittest.TestCase):
         patcher.start()
         self.addCleanup(patcher.stop)
 
-    def tearDown(self):
-        self.root.destroy()
-        self._tmp.cleanup()
-
     def set_state(self, name="p18"):
         write(self.session / "STATE.md",
               f"session_name: {name}\nwork_folder: {self.work}\n\n")
 
     def start(self):
         launcher = rl.Launcher(self.tmp / "launch_log.txt", popen=self.popen)
-        return rm.RelayMonitor(self.root, settings_path=self.tmp / "settings.json",
-                               launcher=launcher)
+        return self.open_window(launcher=launcher)
 
     def enabled(self, monitor):
         return not monitor._buttons[0].instate(["disabled"])
