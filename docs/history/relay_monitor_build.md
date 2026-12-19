@@ -8,8 +8,8 @@ A small desktop window that watches the relay folder and shows, for each session
 
 ## Where
 
-- **Tool folder (create it):** `C:\path\to\relay_monitor\`
-- **Folder it watches (read-only):** `C:\path\to\relay\`
+- **Tool folder (create it):** `<tool folder>\`
+- **Folder it watches (read-only):** `<relay folder>\`
 
 ## Rules
 

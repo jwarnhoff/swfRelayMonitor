@@ -61,10 +61,10 @@ class ReadStateTests(TempDirTest):
         return rl.read_state(write(self.root / "STATE.md", text))
 
     def test_good_header(self):
+        work = str(self.root / "work")  # a full path, so the value has a colon in it
         state = self.read("updated: today\nsession_name: p18-build\n"
-                          "work_folder: C:\\path\\to\\work\nnote: x\n\nbody\n")
-        self.assertEqual(state, {"session_name": "p18-build",
-                                 "work_folder": "C:\\path\\to\\work"})
+                          f"work_folder: {work}\nnote: x\n\nbody\n")
+        self.assertEqual(state, {"session_name": "p18-build", "work_folder": work})
 
     def test_missing_file(self):
         self.assertIsNone(rl.read_state(self.root / "STATE.md"))
@@ -72,11 +72,11 @@ class ReadStateTests(TempDirTest):
     def test_missing_or_empty_fields(self):
         self.assertEqual(self.read("session_name: a\n\nbody\n"),
                          {"session_name": "a", "work_folder": ""})
-        self.assertEqual(self.read("work_folder: C:\\w\nsession_name:\n\n"),
-                         {"session_name": "", "work_folder": "C:\\w"})
+        self.assertEqual(self.read("work_folder: work\nsession_name:\n\n"),
+                         {"session_name": "", "work_folder": "work"})
 
     def test_body_is_not_read(self):
-        self.assertEqual(self.read("note: x\n\nsession_name: a\nwork_folder: C:\\w\n"),
+        self.assertEqual(self.read("note: x\n\nsession_name: a\nwork_folder: work\n"),
                          {"session_name": "", "work_folder": ""})
 
 
@@ -168,57 +168,57 @@ class LauncherTests(TempDirTest):
         self.launcher = rl.Launcher(self.log, popen=self.popen)
 
     def test_exact_command_and_folder(self):
-        self.assertTrue(self.launcher.start("_s", "p18", "C:\\path\\to\\work"))
+        self.assertTrue(self.launcher.start("_s", "p18", "work dir"))
         [(args, kwargs)] = self.popen.calls
         self.assertEqual(args, ["cmd", "/k", "claude", "--resume", "p18",
                                 "check your relay inbox"])
-        self.assertEqual(kwargs, {"cwd": "C:\\path\\to\\work",
+        self.assertEqual(kwargs, {"cwd": "work dir",
                                   "creationflags": subprocess.CREATE_NEW_CONSOLE})
         self.assertEqual(subprocess.list2cmdline(args),
                          'cmd /k claude --resume p18 "check your relay inbox"')
 
     def test_invalid_name_is_never_launched(self):
         with self.assertRaises(ValueError):
-            self.launcher.start("_s", "--dangerously-skip-permissions", "C:\\w")
+            self.launcher.start("_s", "--dangerously-skip-permissions", "work")
         self.assertEqual(self.popen.calls, [])
 
     def test_no_second_launch_while_the_first_is_running(self):
         self.assertFalse(self.launcher.is_running("_s", "p18"))
-        self.launcher.start("_s", "p18", "C:\\w")
+        self.launcher.start("_s", "p18", "work")
         self.assertTrue(self.launcher.is_running("_s", "p18"))
-        self.assertFalse(self.launcher.start("_s", "p18", "C:\\w"))
+        self.assertFalse(self.launcher.start("_s", "p18", "work"))
         self.assertEqual(len(self.popen.calls), 1)
 
         self.popen.processes[0].close()
         self.assertFalse(self.launcher.is_running("_s", "p18"))
-        self.assertTrue(self.launcher.start("_s", "p18", "C:\\w"))
+        self.assertTrue(self.launcher.start("_s", "p18", "work"))
         self.assertEqual(len(self.popen.calls), 2)
 
     def test_running_matches_relay_folder_or_session_name(self):
-        self.launcher.start("_s", "p18", "C:\\w")
+        self.launcher.start("_s", "p18", "work")
         self.assertTrue(self.launcher.is_running("_s", "renamed"))
         self.assertTrue(self.launcher.is_running("_other", "p18"))
         self.assertFalse(self.launcher.is_running("_other", "p19"))
 
     def test_each_launch_adds_one_log_line(self):
-        self.launcher.start("_s", "p18", "C:\\w")
-        self.launcher.start("_t", "p19", "C:\\v")
+        self.launcher.start("_s", "p18", "work")
+        self.launcher.start("_t", "p19", "work2")
         lines = self.log.read_text(encoding="utf-8").splitlines()
         self.assertEqual(len(lines), 2)
-        self.assertRegex(lines[0], r"^\d{4}-\d\d-\d\d \d\d:\d\d:\d\d\tp18\tC:\\w$")
-        self.assertTrue(lines[1].endswith("\tp19\tC:\\v"))
+        self.assertRegex(lines[0], r"^\d{4}-\d\d-\d\d \d\d:\d\d:\d\d\tp18\twork$")
+        self.assertTrue(lines[1].endswith("\tp19\twork2"))
 
     def test_failed_start_is_raised_and_not_logged(self):
         launcher = rl.Launcher(self.log, popen=FakePopen(OSError("no")))
         with self.assertRaises(OSError):
-            launcher.start("_s", "p18", "C:\\w")
+            launcher.start("_s", "p18", "work")
         self.assertFalse(launcher.is_running("_s", "p18"))
         self.assertFalse(self.log.exists())
 
     def test_log_failure_still_counts_as_running(self):
         launcher = rl.Launcher(self.root, popen=self.popen)  # a folder: can't be written
         with self.assertRaises(rl.LogError):
-            launcher.start("_s", "p18", "C:\\w")
+            launcher.start("_s", "p18", "work")
         self.assertTrue(launcher.is_running("_s", "p18"))
 
 
