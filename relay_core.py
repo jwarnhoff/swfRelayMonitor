@@ -171,16 +171,18 @@ class SessionInfo:
         self.folders = folders  # folder name -> FolderInfo, or None if absent
 
 
+def scan_session(relay_dir, name):
+    """Scan one session's folders. Never raises."""
+    folders = {}
+    for folder in FOLDERS:
+        path = os.path.join(relay_dir, name, folder)
+        folders[folder] = scan_folder(path) if os.path.isdir(path) else None
+    return SessionInfo(name, folders)
+
+
 def scan_relay(relay_dir):
     """Scan every session. Raises OSError if the relay folder can't be read."""
-    sessions = []
-    for name in find_sessions(relay_dir):
-        folders = {}
-        for folder in FOLDERS:
-            path = os.path.join(relay_dir, name, folder)
-            folders[folder] = scan_folder(path) if os.path.isdir(path) else None
-        sessions.append(SessionInfo(name, folders))
-    return sessions
+    return [scan_session(relay_dir, name) for name in find_sessions(relay_dir)]
 
 
 # ---------------------------------------------------------------- quiet
