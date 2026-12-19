@@ -1,8 +1,6 @@
 # Relay Monitor
 
-A small, read-only window that watches the relay folder:
-
-`C:\Users\Squanch\Documents\jkw_antigrav_cli_workarea\Test_Project\Antigravity_Phases\_relay\`
+A small, read-only window that watches a relay folder.
 
 It shows one row per session (any subfolder with `to_architect\` or `to_builder\`, except `_to_delete`). For each of the two folders, it shows:
 
