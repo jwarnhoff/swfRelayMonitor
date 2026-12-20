@@ -174,6 +174,7 @@ You set these in `.env`. An environment variable with the same name takes priori
 |---|---|---|
 | `RELAY_DIR` | The relay folder to watch, if you have no `projects.json` | none |
 | `CLAUDE_PERMISSION_MODE` | How much a started session may do on its own: `default`, `acceptEdits`, `plan` or `auto` | `acceptEdits` |
+| `AUTO_ANSWER` | Whether a started session answers its own questions, `on` or `off`: see [Auto-answer](#auto-answer) | `on` |
 
 You change these in the window's top bar, and the tool saves them in `settings.json` (git-ignored):
 
@@ -200,19 +201,21 @@ The **quiet** column shows, for example, `quiet 4h` when a builder seems to have
 
 ## Running a session
 
-When a builder has a new message, **Start** opens its session in a new PowerShell window straight away, so read the pre-flight panel first. You can watch it work, answer its questions and approve commands, as in any Claude Code window. When the work is finished, the window closes itself.
+When a builder has a new message, **Start** opens its session in a new PowerShell window straight away, so read the pre-flight panel first. You can watch it work, type to it and approve commands, as in any Claude Code window. When the work is finished, the window closes itself.
 
 It runs this, in the session's work folder:
 
 ```
-claude --resume <session_name> --permission-mode <mode> --settings <hook file> "<instruction>"
+claude --resume <session_name> --permission-mode <mode> --disallowedTools AskUserQuestion --settings <hook file> "<instruction>"
 ```
+
+`--disallowedTools AskUserQuestion` is there only while [auto-answer](#auto-answer) is on.
 
 The instruction is:
 
 > check your relay inbox. The owner is often away from this window, so do not ask about small choices: decide, go on, and mention it in your report. Stop only at the gates in your project rules, or before anything costly or hard to undo. If there is nothing new, you are finished. At such a gate, or if you cannot complete the work, write to the architect in your to_architect folder: say what stopped you, what is done so far and what you need. When you have finished, or have written to the architect because you cannot go on, end your last message with the line RELAY RUN COMPLETE, and this window closes by itself. Leave that line out while you are waiting for an answer or for work that is still running.
 
-**How it closes:** the hook file adds one Claude Code hook, for this run only, next to the session's own settings. Each time Claude ends its turn, the hook saves Claude's message to the run's log. If the message ends with `RELAY RUN COMPLETE`, the window closes about five seconds later. After a question, it stays open and waits for you. If Claude forgets the line, the window also stays open: click **Stop**, or type `/exit`.
+**How it closes:** the hook file adds one Claude Code hook, for this run only, next to the session's own settings. Each time Claude ends its turn, the hook saves Claude's message to the run's log. If the message ends with `RELAY RUN COMPLETE`, the window closes about five seconds later. After a question, it stays open and waits for you, unless [auto-answer](#auto-answer) is on. If Claude forgets the line, the window also stays open: click **Stop**, or type `/exit`.
 
 **Choosing a mode:** `CLAUDE_PERMISSION_MODE` in `.env` decides what the session may do without asking you.
 
@@ -227,6 +230,25 @@ Auto mode doesn't check what a command costs. If a command can spend money, put 
 
 If the relay is outside the session's work folder, add it to `permissions.additionalDirectories` in that folder's `.claude/settings.local.json`, so the session can write its reports without asking.
 
+### Auto-answer
+
+Sessions stop to ask questions, and most of the time you'd pick the option they recommend. With auto-answer on, a session picks that option itself, keeps working, and lists each choice in its next report under **Decided without you**: what it chose, the main alternative, and why. That list is where you review the choices, in one go. If you disagree with one, have the architect reverse it in the next message.
+
+It's on by default. To turn it off, set this in `.env`; it applies from the next Start:
+
+```
+AUTO_ANSWER=off
+```
+
+It works in two ways, besides an extra instruction in the start message:
+
+- **No question tool:** the session starts without `AskUserQuestion`, the tool behind the multiple-choice pop-up.
+- **A nudge:** if Claude ends its turn without the finished line, and the last paragraph has a question mark in it, the hook tells it to choose for itself and carry on. This happens at most 2 times per run. After that, the window stays open and waits for you. Each nudge is a line in the run's log.
+
+The gates still stop. For money, merges, anything only the owner may decide, or a design choice no plan covers, the session is told to write to the architect and finish instead of choosing. Auto-answer doesn't approve commands either: a permission prompt still waits for you.
+
+New relays explain the list in `ROUTING.md`. For a relay you already have, copy the "Decided without you" part from `templates/ROUTING.md` into its `ROUTING.md`.
+
 ### The pre-flight panel
 
 The panel below the table shows the selected row. Click a row to select it. Until you do, it's the first row with a waiting job.
@@ -235,6 +257,7 @@ The panel below the table shows the selected row. Click a row to select it. Unti
 - **Where:** the session's work folder, and the git branch checked out there. The monitor reads the branch from the `.git` folder; it doesn't run git.
 - **Tools:** the message's `tools:` line, if it has one.
 - **Mode:** the permission mode Start will use.
+- **Auto-answer:** on or off. See [Auto-answer](#auto-answer).
 
 Start doesn't ask for confirmation, so also check that the session isn't open anywhere else: two copies of one session can lose messages. The monitor only knows about windows it opened since it was last started.
 
@@ -260,7 +283,7 @@ Start is enabled only when all of these are true. If it's disabled, point at it 
 - The latest `to_builder` message is `new`.
 - `session_name` is the session's name or ID: 1 to 64 letters, digits, `_` or `-`, and doesn't start with `-` (Claude would read that as a flag).
 - `work_folder` is a full path to a folder that exists.
-- `CLAUDE_PERMISSION_MODE` is one of the allowed values.
+- `CLAUDE_PERMISSION_MODE` is one of the allowed values, and `AUTO_ANSWER` is `on` or `off`.
 - No window the monitor opened for that session is still open.
 
 If you close the monitor during a run, the session's window stays open and still closes itself when it's finished.
