@@ -161,6 +161,8 @@ They're made from the files in `templates/`. Edit those to change what new relay
 ## Adding a session
 
 1. Click **New session…**, and fill in a folder name such as `_docs_session` and the work folder. Leave the session ID empty. The monitor creates the session's folder in the current relay, with its two inboxes and `STATE.md`, and makes the ID itself.
+
+   The work folder must be the worktree itself: a folder with `.git` in it (a folder in the main checkout, a file in a worktree), not the folder that holds the worktrees. **Browse…** shows the branch of the folder you pick. One folder belongs to one session, across all your projects: two sessions in one folder would edit the same files on the same branch.
 2. Give the architect the "Who's who" line the monitor shows, to add to `ROUTING.md`. The monitor doesn't edit that file.
 3. When the architect sends work, press **Start**. The first Start creates the Claude session in its work folder. Later ones resume it.
 
@@ -306,7 +308,7 @@ Start is enabled only when all of these are true. If it's disabled, point at it 
 
 - The latest `to_builder` message is `new`.
 - `session_name` is the session's name or ID: 1 to 64 letters, digits, `_` or `-`, and doesn't start with `-` (Claude would read that as a flag).
-- `work_folder` is a full path to a folder that exists.
+- `work_folder` is a full path to a git checkout (a folder with `.git` in it), and no other session in any of your projects has the same one. If not, the pre-flight panel also shows the reason, in red. A relay that can't be read is skipped, and the panel says so.
 - `CLAUDE_PERMISSION_MODE` is one of the allowed values, and `AUTO_ANSWER` is `on` or `off`.
 - No window the monitor opened for that session is still open.
 

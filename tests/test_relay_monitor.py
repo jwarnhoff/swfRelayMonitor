@@ -821,7 +821,7 @@ class PreflightPanelTests(ProjectWindowTest):
         self.assertIsNone(self.folder_warning(monitor))
         self.assertFalse(monitor._buttons[1].instate(["disabled"]))
 
-    def test_two_sessions_in_one_folder_can_both_not_start(self):
+    def test_two_sessions_in_one_folder_are_both_disabled(self):
         self.set_work_folder(self.tmp / "work_a", "_a")
         write(self.relay / "_a" / "to_builder" / "0004_architect_to_a.md", "status: new\n\n")
         monitor = self.start()
