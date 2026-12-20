@@ -239,11 +239,14 @@ def architect_command(session_id, name, mode, prompt_file, started):
     return command
 
 
-def hook_settings(log_file, close_file, auto_answer=False):
-    """Claude Code settings that add stop_hook.py to the session's own settings."""
+def hook_settings(log_file, close_file, inbox, auto_answer=False):
+    """Claude Code settings that add stop_hook.py to the session's own settings.
+
+    inbox is the full path of the session's to_builder folder.
+    """
     hook = {"type": "command", "command": python_exe(),
             "args": [str(TOOL_DIR / "stop_hook.py"), str(log_file), str(close_file)]
-            + ([AUTO_ANSWER_ARG] if auto_answer else [])}
+            + ([AUTO_ANSWER_ARG] if auto_answer else []) + [str(inbox)]}
     return {"hooks": {"Stop": [{"hooks": [hook]}]}}
 
 
@@ -359,7 +362,8 @@ class Launcher:
         if self.is_running(folder, session_name):
             return False
         self.logs_dir.mkdir(exist_ok=True)
-        settings = json.dumps(hook_settings(log_file, close_file, auto_answer), indent=2)
+        inbox = os.path.join(folder, "to_builder")
+        settings = json.dumps(hook_settings(log_file, close_file, inbox, auto_answer), indent=2)
         settings_file.write_text(settings, encoding="utf-8")
         try:
             process = self._popen(command, cwd=work_folder,

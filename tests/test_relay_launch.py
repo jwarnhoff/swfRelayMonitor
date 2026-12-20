@@ -2,6 +2,7 @@
 start is replaced by a test double. They use temporary folders only."""
 
 import json
+import os
 import subprocess
 import sys
 import tempfile
@@ -15,6 +16,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 import relay_core as rc  # noqa: E402
 import relay_folders as rf  # noqa: E402
 import relay_launch as rl  # noqa: E402
+import stop_hook  # noqa: E402
 
 
 def write(path, text):
@@ -340,7 +342,20 @@ class LauncherTests(LauncherTest):
         args = self.popen.calls[0][0]
         settings = Path(args[self.SETTINGS]).read_text(encoding="utf-8")
         [hook] = json.loads(settings)["hooks"]["Stop"][0]["hooks"]
-        self.assertEqual(hook["args"][2:], [args[self.CLOSE], "auto-answer"])
+        self.assertEqual(hook["args"][2:], [args[self.CLOSE], "auto-answer",
+                                            os.path.join("_s", "to_builder")])
+
+    def test_the_hook_gets_the_full_path_of_the_inbox(self):
+        folder = self.root / "my relay" / "_docs_session"
+        for auto_answer in (False, True):
+            with self.subTest(auto_answer=auto_answer):
+                self.start(folder=str(folder), auto_answer=auto_answer)
+                self.popen.processes[-1].exit()
+                settings = Path(self.popen.calls[-1][0][self.SETTINGS])
+                data = json.loads(settings.read_text(encoding="utf-8"))
+                args = data["hooks"]["Stop"][0]["hooks"][0]["args"]
+                self.assertEqual(stop_hook.parse_args(args[1:])[2:],
+                                 (auto_answer, str(folder / "to_builder")))
 
     def test_window_title_has_only_the_folder_name(self):
         self.start(folder=str(self.root / "_relay" / "_docs_session"))
@@ -363,7 +378,8 @@ class LauncherTests(LauncherTest):
         data = json.loads(Path(settings).read_text(encoding="utf-8"))
         hook = {"type": "command", "command": rl.python_exe(),
                 "args": [str(Path(rl.__file__).resolve().parent / "stop_hook.py"),
-                         str(Path(close).with_suffix(".txt")), close]}
+                         str(Path(close).with_suffix(".txt")), close,
+                         os.path.join("_s", "to_builder")]}
         self.assertEqual(data, {"hooks": {"Stop": [{"hooks": [hook]}]}})
 
     def test_invalid_name_or_mode_is_never_launched(self):
