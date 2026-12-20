@@ -6,6 +6,7 @@
 # take arguments such as -n for itself.
 $Title, $Settings, $Close, $ClaudeArgs = $args
 $Nudges = [IO.Path]::ChangeExtension($Close, '.nudges')  # the count stop_hook.py keeps
+$Inbox = [IO.Path]::ChangeExtension($Close, '.inbox')  # the messages it has pointed to
 $SessionGone = 44  # SESSION_GONE in relay_launch.py
 
 # Keep an error readable until a key is pressed or Stop is clicked.
@@ -65,6 +66,6 @@ try {
     Write-Host "Claude couldn't be started: $_" -ForegroundColor Red
     Wait-BeforeClosing
 } finally {
-    Remove-Item -LiteralPath $Settings, $Close, $Nudges -ErrorAction SilentlyContinue
+    Remove-Item -LiteralPath $Settings, $Close, $Nudges, $Inbox -ErrorAction SilentlyContinue
 }
 exit $code
