@@ -128,6 +128,11 @@ class FolderInfo:
     def new_count(self):
         return len(self.new_messages)
 
+    @property
+    def waiting(self):
+        """(number, file name) of the latest message with status 'new', or None."""
+        return self.new_messages[-1] if self.new_messages else None
+
 
 def scan_folder(folder):
     """Read one message folder. Reads headers only; never raises."""
