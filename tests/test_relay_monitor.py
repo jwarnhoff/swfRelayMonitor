@@ -744,6 +744,66 @@ class PreflightPanelTests(ProjectWindowTest):
                          "another terminal).")
 
 
+class StartFreshTests(ProjectWindowTest):
+    def setUp(self):
+        super().setUp()
+        self.two_projects()
+        self.state_file = self.tmp / "a" / "_relay" / "_s" / "STATE.md"
+        self.before = self.state_file.read_bytes()
+
+    def offered(self, monitor):
+        return bool(monitor.fresh_button.winfo_manager())
+
+    def run_ends(self, monitor, code):
+        monitor._buttons[0].invoke()
+        self.popen.processes[-1].exit(code)
+        monitor.check()
+
+    def test_is_offered_only_when_the_session_is_gone(self):
+        monitor = self.start()
+        self.assertFalse(self.offered(monitor))
+        self.run_ends(monitor, 1)
+        self.assertFalse(self.offered(monitor))
+        self.run_ends(monitor, rl.SESSION_GONE)
+        self.assertTrue(self.run_text(monitor).startswith("Failed"))
+        self.assertTrue(self.offered(monitor))
+        self.switch(monitor, "B")
+        self.assertFalse(self.offered(monitor))
+        self.switch(monitor, "A")
+        self.assertTrue(self.offered(monitor))
+        self.assertEqual(self.state_file.read_bytes(), self.before)
+
+    def test_after_a_yes_the_next_start_creates_a_new_session(self):
+        monitor = self.start()
+        self.run_ends(monitor, rl.SESSION_GONE)
+        monitor.fresh_button.invoke()
+        self.assertIn(str(self.state_file), self.asked[0])
+        new = rl.read_state(self.state_file)["session_name"]
+        self.assertEqual(self.state_file.read_bytes(),
+                         self.before.replace(b"a1", new.encode(), 1))
+        self.assertFalse(self.offered(monitor))
+        self.assertEqual(len(self.popen.calls), 1)  # nothing is started yet
+        monitor._buttons[0].invoke()
+        args = self.popen.calls[1][0]
+        self.assertEqual(args[args.index("--session-id") + 1], new)
+
+    def test_after_a_no_nothing_changes(self):
+        monitor = self.start()
+        self.run_ends(monitor, rl.SESSION_GONE)
+        self.answers = [False]
+        monitor.fresh_button.invoke()
+        self.assertEqual(self.state_file.read_bytes(), self.before)
+        self.assertFalse((self.tmp / "sessions_started.json").exists())
+        self.assertTrue(self.offered(monitor))
+
+    def test_a_failure_is_shown(self):
+        monitor = self.start()
+        self.run_ends(monitor, rl.SESSION_GONE)
+        with mock.patch.object(rm.relay_create, "start_fresh", side_effect=OSError("in use")):
+            monitor.fresh_button.invoke()
+        self.assertIn("in use", monitor.message.cget("text"))
+
+
 class ArchitectButtonTests(ProjectWindowTest):
     ID = "6f1c2d3e-4a5b-4c6d-8e7f-0123456789ab"
 

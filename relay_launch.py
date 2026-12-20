@@ -48,6 +48,7 @@ AUTO_ANSWER_VALUES = ("on", "off")
 AUTO_ANSWER_ARG = "auto-answer"  # tells stop_hook.py that it's on
 PERMISSION_MODES = ("default", "acceptEdits", "plan", "auto")
 WINDOW_CLOSED = 0xC000013A  # exit code when a console window is closed by hand
+SESSION_GONE = 44  # exit code of session_window.ps1 when the conversation no longer exists
 UUID_RE = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}", re.I)
 SESSION_NAME_RE = re.compile(r"[A-Za-z0-9_-]{1,64}")
 
@@ -276,6 +277,11 @@ class Run:
         if self._stopped or code == WINDOW_CLOSED:
             return "Stopped"
         return "Complete" if code == 0 else "Failed"
+
+    @property
+    def expired(self):
+        """True if the run failed because Claude no longer has the conversation."""
+        return self.state == "Failed" and self._process.poll() == SESSION_GONE
 
     def text(self):
         state = self.state

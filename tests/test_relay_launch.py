@@ -435,6 +435,23 @@ class RunTests(LauncherTest):
         self.assertEqual(self.run_text(), "Failed 14:32")
         self.assertEqual(self.launcher.run_for("_s").state, "Failed")
 
+    def test_expired_only_if_the_window_says_the_session_is_gone(self):
+        for code, expired in ((None, False), (0, False), (1, False), (rl.WINDOW_CLOSED, False),
+                              (rl.SESSION_GONE, True)):
+            with self.subTest(code=code):
+                self.start()
+                self.popen.processes[-1].exit(code)
+                self.assertEqual(self.launcher.run_for("_s").expired, expired)
+                self.popen.processes[-1].exit(0)
+        self.start()
+        self.popen.processes[-1].exit(rl.SESSION_GONE)
+        self.assertEqual(self.run_text(), "Failed 14:32")
+
+    def test_window_script_uses_the_same_code_for_an_expired_session(self):
+        script = (Path(rl.__file__).parent / "session_window.ps1").read_text("utf-8")
+        self.assertIn(f"$SessionGone = {rl.SESSION_GONE} ", script)
+        self.assertIn("This session no longer exists", script)
+
     def test_window_closed_by_hand_counts_as_stopped(self):
         self.start()
         self.popen.processes[0].exit(rl.WINDOW_CLOSED)

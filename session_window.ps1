@@ -6,12 +6,29 @@
 # take arguments such as -n for itself.
 $Title, $Settings, $Close, $ClaudeArgs = $args
 $Nudges = [IO.Path]::ChangeExtension($Close, '.nudges')  # the count stop_hook.py keeps
+$SessionGone = 44  # SESSION_GONE in relay_launch.py
 
 # Keep an error readable until a key is pressed or Stop is clicked.
 function Wait-BeforeClosing {
     Write-Host 'Press any key to close this window.'
     while (-not [Console]::KeyAvailable -and -not (Test-Path -LiteralPath $Close)) {
         Start-Sleep -Milliseconds 200
+    }
+}
+
+# True if Claude just said that the conversation it had to resume doesn't exist. Its exit
+# code is the same as for other errors, so look for its message on the screen.
+function Test-SessionGone {
+    if ($ClaudeArgs[0] -ne '--resume') { return $false }
+    try {
+        $screen = $Host.UI.RawUI
+        $bottom = $screen.CursorPosition.Y
+        $area = New-Object System.Management.Automation.Host.Rectangle(
+            0, [Math]::Max(0, $bottom - 50), ($screen.BufferSize.Width - 1), $bottom)
+        $text = -join ($screen.GetBufferContents($area) | ForEach-Object { $_.Character })
+        return $text.Contains("No conversation found with session ID: $($ClaudeArgs[1])")
+    } catch {
+        return $false  # then it's shown as any other error
     }
 }
 
@@ -35,7 +52,13 @@ try {
     }
     $code = if ($closing) { 0 } else { $claude.ExitCode }
     if ($code -ne 0) {
-        Write-Host "`nClaude ended with exit code $code." -ForegroundColor Red
+        if (Test-SessionGone) {
+            $code = $SessionGone
+            Write-Host "`nThis session no longer exists." -ForegroundColor Red
+            Write-Host 'To go on with a new one, close this window and click Start fresh in the Relay Monitor.'
+        } else {
+            Write-Host "`nClaude ended with exit code $code." -ForegroundColor Red
+        }
         Wait-BeforeClosing
     }
 } catch {

@@ -11,7 +11,7 @@ focus.
 
 It can switch between projects, each with its own relay, and open a project's
 architect session. It only writes to a relay or project when you create a new relay
-or a new session (see relay_create.py).
+or a new session, or give an expired session a new ID (see relay_create.py).
 
 Start with relay_monitor.bat (pythonw, no console).
 """
@@ -156,6 +156,7 @@ class RelayMonitor:
         self._auto_answer = ""  # the AUTO_ANSWER setting, from the last check
         self._states = {}  # session folder name -> STATE.md fields, from the last scan
         self._selected = None  # session folder name of the row that was clicked
+        self._expired = None  # the folder name Start fresh is offered for
 
         root.title("Relay Monitor")
         root.geometry("1090x540")
@@ -292,6 +293,9 @@ class RelayMonitor:
         self.details_label.grid(row=2, column=0, columnspan=2, sticky="w")
         self.reminder_label = ttk.Label(panel, text=REMINDER, foreground=MUTED_FG)
         self.reminder_label.grid(row=3, column=0, columnspan=2, sticky="w")
+        self.fresh_button = ttk.Button(panel, text="Start fresh", command=self._start_fresh)
+        self.fresh_button.grid(row=4, column=0, sticky="w", pady=(4, 0))
+        self.fresh_button.grid_remove()  # only shown for a session that no longer exists
         self._font = font.nametofont("TkDefaultFont", root=root)
         self._bold_font = self._font.copy()
         self._bold_font.configure(weight="bold")
@@ -446,6 +450,11 @@ class RelayMonitor:
         self._fill_table(self._sessions)
 
     def _show_preflight(self, session):
+        self._expired = session and self._expired_id(session.name) and session.name
+        if self._expired:
+            self.fresh_button.grid()
+        else:
+            self.fresh_button.grid_remove()
         if session is None:
             self._set_preflight("No session selected", "", "")
             return
@@ -805,6 +814,35 @@ class RelayMonitor:
         except OSError as exc:
             self._show_message(f"{folder} was started, but sessions_started.json couldn't be "
                                f"saved: {exc}")
+
+    def _expired_id(self, folder):
+        """The session's ID if its last run showed that it no longer exists, or None."""
+        run = self.launcher.run_for(self._key(folder))
+        state = self._states.get(folder)
+        if run and run.expired and state and state["session_name"] == run.session_name:
+            return run.session_name
+        return None
+
+    def _start_fresh(self):
+        """A click on Start fresh: ask, then give the expired session a new ID."""
+        # Keep hold of these: the table can change while the question is open.
+        folder, old_id = self._expired, self._expired_id(self._expired)
+        state_file = os.path.join(self._key(folder), rl.STATE_FILE)
+        if not messagebox.askyesno(
+                "Start fresh",
+                f"Start {folder} fresh? Its old conversation no longer exists.\n\nThis puts a "
+                f"new session ID in the session_name line of\n{state_file}\n\nNothing else in "
+                "that file changes. The next Start then creates the new session, which knows "
+                "only what's in its files.", parent=self.root):
+            return
+        try:
+            relay_create.start_fresh(state_file, old_id, self.started)
+        except (OSError, ValueError) as exc:
+            self._show_message(f"{folder} wasn't changed: {exc}")
+            return
+        self.check()
+        self.message.configure(text=f"{folder} has a new session ID. Click Start to create "
+                               "the session.", foreground="")
 
     def _watch(self, run):
         """Check again as soon as a run ends, so its end time is right."""

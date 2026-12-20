@@ -260,5 +260,61 @@ class NewSessionTests(CreateTest):
                          "`_docs_session/to_builder/` | `_docs_session/to_architect/` |")
 
 
+class StartFreshTests(CreateTest):
+    OLD = "6f1c2d3e-4a5b-4c6d-8e7f-0123456789ab"
+
+    def setUp(self):
+        super().setUp()
+        self.file = self.root / "STATE.md"
+        self.started = rl.StartedSessions(self.root / "sessions_started.json")
+
+    def fresh(self, before, old=None):
+        self.file.write_bytes(before)
+        return create.start_fresh(self.file, old or self.OLD, self.started)
+
+    def test_only_the_session_name_line_changes(self):
+        old = self.OLD.encode()
+        for before, after in (
+                (b"session_name: %s\nwork_folder: w\n\nbody\n", None),
+                (b"session_name: %s\r\nwork_folder: w\r\n\r\nmixed\nends \xe9\xff", None),
+                (b"\xef\xbb\xbfsession_name: %s\nwork_folder: w\n\n", None),
+                (b"note: x\nwork_folder: w\nsession_name: %s", None),
+                (b"session_name: %s\n\nsession_name: in the body\n", None),
+                (b"Session_Name:%s  \n\n", b"Session_Name: %s\n\n"),
+                # The last one counts, as in read_state.
+                (b"session_name: x\nsession_name: %s\n\n", None)):
+            with self.subTest(before=before):
+                new = self.fresh(before.replace(b"%s", old))
+                self.assertEqual(self.file.read_bytes(),
+                                 (after or before).replace(b"%s", new.encode()))
+                self.assertEqual(rl.read_state(self.file)["session_name"], new)
+
+    def test_the_new_id_is_a_uuid_that_is_not_started_yet(self):
+        new = self.fresh(b"session_name: %s\n\n" % self.OLD.encode())
+        self.assertEqual(str(uuid.UUID(new, version=4)), new)
+        self.assertNotEqual(new, self.OLD)
+        self.assertFalse(self.started.is_started(new))
+
+    def test_a_file_that_has_changed_since_is_left_alone(self):
+        for before in (b"session_name: other\n\n", b"work_folder: w\n\n",
+                       b"note: x\n\nsession_name: %s\n" % self.OLD.encode()):
+            with self.subTest(before=before), self.assertRaises(ValueError):
+                self.fresh(before)
+            self.assertEqual(self.file.read_bytes(), before)
+        self.assertFalse(self.started.path.exists())
+
+    def test_a_failure_leaves_the_file_as_it_was(self):
+        before = b"session_name: %s\n\nbody\n" % self.OLD.encode()
+        with mock.patch.object(rl.StartedSessions, "add", side_effect=OSError("full")):
+            with self.assertRaises(OSError):
+                self.fresh(before)
+        with mock.patch.object(create.os, "replace", side_effect=OSError("in use")), \
+                mock.patch.object(rl.StartedSessions, "add"):
+            with self.assertRaises(OSError):
+                self.fresh(before)
+        self.assertEqual(self.file.read_bytes(), before)
+        self.assertEqual([p.name for p in self.root.iterdir()], ["STATE.md"])
+
+
 if __name__ == "__main__":
     unittest.main()
