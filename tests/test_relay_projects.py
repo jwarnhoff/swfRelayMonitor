@@ -120,6 +120,42 @@ class AddTests(ProjectsTest):
         self.assertIsNone(rp.find_by_relay(projects, self.root / "b"))
 
 
+class ArchitectFieldTests(ProjectsTest):
+    def test_defaults(self):
+        self.write([{"name": "A", "relay_dir": "a"}])
+        [project], _ = self.load()
+        self.assertEqual((project.architect_session_id, project.architect_name,
+                          project.architect_prompt_file, project.architect_mode,
+                          project.architect_started),
+                         ("", "A-architect", "", "default", False))
+
+    def test_values_as_written(self):
+        self.write([{"name": "A", "relay_dir": "a", "architect_session_id": "x",
+                     "architect_name": "boss", "architect_prompt_file": "../p.md",
+                     "architect_mode": "plan", "architect_started": True}])
+        [project], _ = self.load()
+        self.assertEqual((project.architect_session_id, project.architect_name,
+                          project.architect_prompt_file, project.architect_mode,
+                          project.architect_started),
+                         ("x", "boss", str(self.root.parent / "p.md"), "plan", True))
+
+    def test_update_changes_only_that_entry(self):
+        other = {"name": "B", "relay_dir": "../b", "note": "mine"}
+        self.write([other, {"name": "A", "relay_dir": "../a", "repo_dir": "../r"}])
+        rp.update_project(self.path, "A", {"architect_mode": "plan"})
+        self.assertEqual(json.loads(self.path.read_text(encoding="utf-8")),
+                         [other, {"name": "A", "relay_dir": "../a", "repo_dir": "../r",
+                                  "architect_mode": "plan"}])
+
+    def test_update_refuses_a_broken_file_or_unknown_project(self):
+        with self.assertRaises(rp.RegistryError):
+            rp.update_project(self.path, "A", {})
+        self.write("{not json")
+        with self.assertRaises(rp.RegistryError):
+            rp.update_project(self.path, "A", {})
+        self.assertEqual(self.path.read_text(encoding="utf-8"), "{not json")
+
+
 class FindRelayTests(ProjectsTest):
     def test_folder_with_a_session_or_routing_file(self):
         (self.root / "one" / "_s" / "to_builder").mkdir(parents=True)

@@ -2,7 +2,12 @@
   {
     "name": "My project",
     "relay_dir": "C:\\path\\to\\project\\_relay",
-    "repo_dir": "C:\\path\\to\\project"
+    "repo_dir": "C:\\path\\to\\project",
+    "architect_session_id": "",
+    "architect_name": "My project-architect",
+    "architect_prompt_file": "",
+    "architect_mode": "default",
+    "architect_started": false
   },
   {
     "name": "Another project",
