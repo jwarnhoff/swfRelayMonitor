@@ -3,7 +3,7 @@
 Reads two fields from a session's STATE.md and starts one fixed command in a
 PowerShell window (session_window.ps1), which closes when the session says it's
 finished (stop_hook.py). Nothing here writes to the relay; the only files
-written are the launch log and the run files in the tool folder.
+written are the launch log, the run files and sessions_started.json in the tool folder.
 
 The architect is different: it's long-running, so its window (architect_window.ps1)
 never closes by itself.
@@ -114,6 +114,52 @@ def start_problem(session, state, running, mode, auto_answer):
     return None
 
 
+# ---------------------------------------------------------------- started sessions
+
+class StartedSessions:
+    """Which sessions the monitor still has to create, in sessions_started.json.
+
+    The file maps the ID of each session made with New session to false, and to true
+    after its first Start. Any other session counts as started, and so does every
+    session if the file is missing or broken: resuming is safe for existing sessions.
+    """
+
+    def __init__(self, path):
+        self.path = Path(path)
+
+    def _read(self):
+        """The valid entries. Raises OSError if the file is there but can't be read."""
+        try:
+            entries = json.loads(self.path.read_text(encoding="utf-8"))
+        except (FileNotFoundError, ValueError):
+            return {}
+        if not isinstance(entries, dict):
+            return {}
+        return {session_id: started for session_id, started in entries.items()
+                if UUID_RE.fullmatch(session_id) and isinstance(started, bool)}
+
+    def _set(self, session_id, started):
+        entries = {**self._read(), session_id: started}
+        temp = self.path.with_suffix(".json.tmp")
+        temp.write_text(json.dumps(entries, indent=2) + "\n", encoding="utf-8")
+        os.replace(temp, self.path)
+
+    def is_started(self, session_id):
+        try:
+            return self._read().get(session_id, True)
+        except OSError:
+            return True
+
+    def add(self, session_id):
+        """Remember a new ID as not started yet. Raises OSError if it can't be saved."""
+        self._set(session_id, False)
+
+    def mark_started(self, session_id):
+        """Raises OSError if it can't be saved."""
+        if not self.is_started(session_id):
+            self._set(session_id, True)
+
+
 # ---------------------------------------------------------------- launching
 
 def python_exe():
@@ -122,21 +168,43 @@ def python_exe():
     return str(python if python.exists() else sys.executable)
 
 
-def build_command(folder, session_name, mode, settings_file, close_file, auto_answer=False):
+def new_or_resume(session_id, name, mode, started):
+    """Claude's arguments to create a session the first time, and to resume it after that.
+
+    Always by its own ID. --continue could reopen another session in the same folder.
+    """
+    which = ["--resume", session_id] if started else ["--session-id", session_id, "-n", name]
+    return which + ["--permission-mode", mode]
+
+
+def start_message(folder, auto_answer):
+    """What a session is told at each Start. folder is its relay folder, as a full path."""
+    rules = os.path.join(os.path.dirname(folder), "ROUTING.md")
+    message = f"First read {rules} and your {os.path.join(folder, STATE_FILE)}. {PROMPT}"
+    return f"{message} {AUTO_ANSWER_PROMPT}" if auto_answer else message
+
+
+def build_command(folder, session_name, mode, settings_file, close_file, auto_answer=False,
+                  started=True):
     """The argument list for the session's window.
 
-    session_window.ps1 passes everything after the prompt on to claude as it is.
+    session_window.ps1 takes a title and two files, and passes the rest on to claude.
     """
     if not valid_session_name(session_name):
         raise ValueError(f"invalid session name: {session_name!r}")
+    if not started and not UUID_RE.fullmatch(session_name):
+        raise ValueError(f"a new session needs a UUID: {session_name!r}")
     if mode not in PERMISSION_MODES:
         raise ValueError(f"permission mode not allowed: {mode!r}")
-    prompt = f"{PROMPT} {AUTO_ANSWER_PROMPT}" if auto_answer else PROMPT
-    extra = ["--disallowedTools", "AskUserQuestion"] if auto_answer else []
+    name = os.path.basename(folder)
+    claude_args = new_or_resume(session_name, name, mode, started)
+    if auto_answer:
+        claude_args += ["--disallowedTools", "AskUserQuestion"]
+    # The message comes last, after --settings: a flag that takes a list would swallow it.
+    claude_args += ["--settings", str(settings_file), start_message(folder, auto_answer)]
     return ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass",
             "-File", str(TOOL_DIR / "session_window.ps1"),
-            "-Title", f"Relay: {os.path.basename(folder)}", "-Session", session_name, "-Mode", mode,
-            "-Settings", str(settings_file), "-Close", str(close_file), "-Prompt", prompt] + extra
+            f"Relay: {name}", str(settings_file), str(close_file)] + claude_args
 
 
 def architect_problem(session_id, name, mode, prompt_file):
@@ -157,16 +225,11 @@ def architect_problem(session_id, name, mode, prompt_file):
 
 
 def architect_command(session_id, name, mode, prompt_file, started):
-    """The claude command as a list: creates the session the first time, then resumes it.
-
-    Always by its own ID. --continue could reopen a builder in the same folder.
-    """
+    """The claude command as a list: creates the session the first time, then resumes it."""
     problem = architect_problem(session_id, name, mode, prompt_file)
     if problem:
         raise ValueError(problem)
-    command = (["claude", "--resume", session_id] if started
-               else ["claude", "--session-id", session_id, "-n", name])
-    command += ["--permission-mode", mode]
+    command = ["claude"] + new_or_resume(session_id, name, mode, started)
     if prompt_file:
         command += ["--append-system-prompt-file", prompt_file]
     return command
@@ -269,17 +332,21 @@ class Launcher:
                    and (folder == run_folder or session_name == run.session_name)
                    for run_folder, run in self._runs.items())
 
-    def start(self, folder, session_name, work_folder, mode, job=None, auto_answer=False):
+    def start(self, folder, session_name, work_folder, mode, job=None, auto_answer=False,
+              started=True):
         """Open one session window. Returns False if one is still going.
+
+        started says whether the session exists: if not, Claude creates it with this ID.
 
         Raises OSError if it can't be started, LogError if only launch_log.txt failed.
         """
-        started = time.time()
-        local = time.localtime(started)
+        start_time = time.time()
+        local = time.localtime(start_time)
         log_file = self.logs_dir / f"{session_name}_{time.strftime('%Y-%m-%d_%H%M%S', local)}.txt"
         settings_file = log_file.with_suffix(".json")
         close_file = log_file.with_suffix(".close")
-        command = build_command(folder, session_name, mode, settings_file, close_file, auto_answer)
+        command = build_command(folder, session_name, mode, settings_file, close_file,
+                                auto_answer, started)
         if self.is_running(folder, session_name):
             return False
         self.logs_dir.mkdir(exist_ok=True)
@@ -291,7 +358,7 @@ class Launcher:
         except OSError:
             settings_file.unlink(missing_ok=True)
             raise
-        self._runs[folder] = Run(session_name, process, started, close_file, job)
+        self._runs[folder] = Run(session_name, process, start_time, close_file, job)
         stamp = time.strftime("%Y-%m-%d %H:%M:%S", local)
         try:
             with open(self.log_path, "a", encoding="utf-8") as f:

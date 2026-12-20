@@ -57,7 +57,8 @@ class WindowTest(unittest.TestCase):
     def open_window(self, **kwargs):
         return rm.RelayMonitor(self.root, settings_path=self.tmp / "settings.json",
                                env_path=self.tmp / ".env",
-                               projects_path=self.tmp / "projects.json", **kwargs)
+                               projects_path=self.tmp / "projects.json",
+                               sessions_path=self.tmp / "sessions_started.json", **kwargs)
 
 
 class BellTests(WindowTest):
@@ -146,14 +147,16 @@ class OwnFilesTests(unittest.TestCase):
     def test_the_tools_files_are_next_to_the_script(self):
         folder = Path(rm.__file__).resolve().parent
         self.assertEqual([rm.ENV_PATH, rm.SETTINGS_PATH, rm.LAUNCH_LOG_PATH, rm.LOGS_DIR,
-                          rm.PROJECTS_PATH],
+                          rm.PROJECTS_PATH, rm.SESSIONS_PATH],
                          [folder / ".env", folder / "settings.json",
                           folder / "launch_log.txt", folder / "logs",
-                          folder / "projects.json"])
+                          folder / "projects.json", folder / "sessions_started.json"])
 
 
 class StartButtonTests(WindowTest):
     """The process start and the confirmation dialog are test doubles."""
+
+    ID = "6f1c2d3e-4a5b-4c6d-8e7f-0123456789ab"
 
     def setUp(self):
         super().setUp()
@@ -196,8 +199,48 @@ class StartButtonTests(WindowTest):
         monitor._buttons[0].invoke()
         self.assertEqual(self.questions, [])  # no dialog
         [(args, kwargs)] = self.popen.calls
-        self.assertEqual(args[args.index("-Session") + 1], "p18")
+        self.assertEqual(args[args.index("--resume") + 1], "p18")
         self.assertEqual(kwargs["cwd"], str(self.work))
+
+    def test_first_start_creates_the_session_and_the_next_resumes_it(self):
+        self.set_state(self.ID)
+        sessions = rl.StartedSessions(self.tmp / "sessions_started.json")
+        sessions.add(self.ID)
+        monitor = self.start()
+        monitor._buttons[0].invoke()
+        args = self.popen.calls[0][0]
+        at = args.index("--session-id")
+        self.assertEqual(args[at:at + 4], ["--session-id", self.ID, "-n", "_s"])
+        self.assertNotIn("--resume", args)
+        self.assertTrue(sessions.is_started(self.ID))
+        self.assertTrue(args[-1].startswith(
+            f"First read {self.tmp / '_relay' / 'ROUTING.md'} and your "
+            f"{self.session / 'STATE.md'}. "))
+
+        self.popen.processes[0].exit(0)
+        monitor.check()
+        monitor._buttons[0].invoke()
+        args = self.popen.calls[1][0]
+        self.assertEqual(args[args.index("--resume") + 1], self.ID)
+        self.assertNotIn("--session-id", args)
+
+    def test_failed_first_start_leaves_the_session_not_started(self):
+        self.set_state(self.ID)
+        sessions = rl.StartedSessions(self.tmp / "sessions_started.json")
+        sessions.add(self.ID)
+        self.popen.error = OSError("no console")
+        self.start()._buttons[0].invoke()
+        self.assertFalse(sessions.is_started(self.ID))
+
+    def test_session_that_cannot_be_marked_started_is_reported(self):
+        self.set_state(self.ID)
+        rl.StartedSessions(self.tmp / "sessions_started.json").add(self.ID)
+        monitor = self.start()
+        with mock.patch.object(rl.os, "replace", side_effect=OSError("disk full")):
+            monitor._buttons[0].invoke()
+        self.assertEqual(len(self.popen.calls), 1)
+        self.assertIn("sessions_started.json", monitor.message.cget("text"))
+        self.assertEqual(self.run_cell(monitor).cget("text"), "Running 0m")
 
     def test_checks_never_start_anything(self):
         monitor = self.start()
@@ -256,7 +299,7 @@ class StartButtonTests(WindowTest):
         write(self.tmp / ".env", "RELAY_DIR=_relay\nCLAUDE_PERMISSION_MODE=auto\n")
         self.start()._buttons[0].invoke()
         args = self.popen.calls[0][0]
-        self.assertEqual(args[args.index("-Mode") + 1], "auto")
+        self.assertEqual(args[args.index("--permission-mode") + 1], "auto")
 
     def test_disallowed_mode_disables_start_and_says_why(self):
         write(self.tmp / ".env",
@@ -424,7 +467,7 @@ class SwitchTests(ProjectWindowTest):
         self.assertEqual(self.run_text(monitor), "Suspended")
         self.assertTrue(monitor._stop_buttons[0].instate(["disabled"]))
         monitor._buttons[0].invoke()
-        self.assertEqual([c[0][c[0].index("-Session") + 1] for c in self.popen.calls],
+        self.assertEqual([c[0][c[0].index("--resume") + 1] for c in self.popen.calls],
                          ["a1", "b1"])
         self.popen.processes[1].exit(0)
 
@@ -642,9 +685,8 @@ class PreflightPanelTests(ProjectWindowTest):
                 monitor = self.start()
                 monitor._buttons[1].invoke()
                 [(args, _)] = self.popen.calls
-                self.assertEqual(args[-2:] == ["--disallowedTools", "AskUserQuestion"], expected)
-                self.assertEqual(rl.AUTO_ANSWER_PROMPT in args[args.index("-Prompt") + 1],
-                                 expected)
+                self.assertEqual("AskUserQuestion" in args, expected)
+                self.assertEqual(rl.AUTO_ANSWER_PROMPT in args[-1], expected)
 
     def test_wrong_auto_answer_value_disables_start(self):
         write(self.tmp / ".env", "AUTO_ANSWER=no\n")

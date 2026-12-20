@@ -38,6 +38,7 @@ SETTINGS_PATH = TOOL_DIR / "settings.json"
 LAUNCH_LOG_PATH = TOOL_DIR / "launch_log.txt"
 LOGS_DIR = TOOL_DIR / "logs"  # one file per run
 PROJECTS_PATH = TOOL_DIR / "projects.json"
+SESSIONS_PATH = TOOL_DIR / "sessions_started.json"
 
 DOT_IDLE = "#9aa0a6"
 DOT_BLINK = "#1e9e48"
@@ -138,7 +139,7 @@ class Tooltip:
 
 class RelayMonitor:
     def __init__(self, root, settings_path=SETTINGS_PATH, env_path=ENV_PATH,
-                 projects_path=PROJECTS_PATH, launcher=None):
+                 projects_path=PROJECTS_PATH, sessions_path=SESSIONS_PATH, launcher=None):
         self.root = root
         self.projects_path = Path(projects_path)
         self.env_path = Path(env_path)
@@ -147,6 +148,7 @@ class RelayMonitor:
         self._announcers = {}  # relay folder -> its Announcer
         self._after_id = None
         self.launcher = launcher or rl.Launcher(LAUNCH_LOG_PATH, LOGS_DIR)
+        self.started = rl.StartedSessions(sessions_path)
         self._project = None  # the rp.Project being shown
         self._relay_dir = ""  # its relay folder
         self._sessions = []  # last scan, so a new quiet setting shows at once
@@ -781,7 +783,8 @@ class RelayMonitor:
         waiting = self._waiting(session)
         try:
             self.launcher.start(key, name, work_folder, mode, job=waiting and waiting[0],
-                                auto_answer=self._auto_answer == "on")
+                                auto_answer=self._auto_answer == "on",
+                                started=self.started.is_started(name))
         except rl.LogError as exc:
             self._show_message(f"{folder} was started, but not added to launch_log.txt: {exc}")
         except FileNotFoundError:
@@ -792,7 +795,15 @@ class RelayMonitor:
         self._fill_table(self._sessions)
         run = self.launcher.run_for(key)
         if run and run.state == "Running":
+            self._mark_started(folder, name)
             self._watch(run)
+
+    def _mark_started(self, folder, session_id):
+        try:
+            self.started.mark_started(session_id)
+        except OSError as exc:
+            self._show_message(f"{folder} was started, but sessions_started.json couldn't be "
+                               f"saved: {exc}")
 
     def _watch(self, run):
         """Check again as soon as a run ends, so its end time is right."""

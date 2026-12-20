@@ -181,6 +181,52 @@ class StartProblemTests(TempDirTest):
         self.assertIn("new message", self.problem(self.session(())))
 
 
+class StartedSessionsTests(TempDirTest):
+    """sessions_started.json: which sessions the monitor still has to create."""
+
+    ID = "6f1c2d3e-4a5b-4c6d-8e7f-0123456789ab"
+    OTHER = "11111111-2222-4333-8444-555555555555"
+
+    def setUp(self):
+        super().setUp()
+        self.file = self.root / "sessions_started.json"
+        self.sessions = rl.StartedSessions(self.file)
+
+    def test_an_added_session_is_not_started_until_it_is_marked(self):
+        self.sessions.add(self.ID)
+        self.sessions.add(self.OTHER)
+        self.assertFalse(self.sessions.is_started(self.ID))
+        self.sessions.mark_started(self.ID)
+        self.assertTrue(self.sessions.is_started(self.ID))
+        self.assertFalse(rl.StartedSessions(self.file).is_started(self.OTHER))
+        self.assertEqual([p.name for p in self.root.iterdir()], [self.file.name])
+
+    def test_a_session_it_does_not_know_counts_as_started(self):
+        self.sessions.add(self.ID)
+        before = self.file.read_bytes()
+        self.assertTrue(self.sessions.is_started("p18"))
+        self.sessions.mark_started("p18")  # nothing to remember
+        self.assertEqual(self.file.read_bytes(), before)
+
+    def test_missing_or_broken_file_means_every_session_is_started(self):
+        self.assertTrue(self.sessions.is_started(self.ID))
+        for text in ("", "{not json", "[]", "null", f'["{self.ID}"]', f'{{"{self.ID}": null}}',
+                     f'{{"{self.ID}": 0}}'):
+            with self.subTest(text=text):
+                self.file.write_text(text, encoding="utf-8")
+                self.assertTrue(self.sessions.is_started(self.ID))
+        self.file.write_bytes(b"\xff\xfe\x00")
+        self.assertTrue(self.sessions.is_started(self.ID))
+        self.file.unlink()
+        self.file.mkdir()  # can't be read at all
+        self.assertTrue(self.sessions.is_started(self.ID))
+
+    def test_a_new_session_can_be_added_to_a_broken_file(self):
+        self.file.write_text("{not json", encoding="utf-8")
+        self.sessions.add(self.ID)
+        self.assertFalse(self.sessions.is_started(self.ID))
+
+
 class LauncherTest(TempDirTest):
     def setUp(self):
         super().setUp()
@@ -194,6 +240,11 @@ class LauncherTest(TempDirTest):
 
 
 class LauncherTests(LauncherTest):
+    ID = "6f1c2d3e-4a5b-4c6d-8e7f-0123456789ab"
+    # Positions in the command: after "-File" and the script come the title, the
+    # settings file and the close file, and then everything for claude.
+    TITLE, SETTINGS, CLOSE, CLAUDE_ARGS = range(6, 10)
+
     def test_exact_command_folder_and_window(self):
         at = time.mktime((2026, 1, 31, 14, 32, 5, 0, 0, -1))
         with mock.patch.object(rl.time, "time", return_value=at):
@@ -203,8 +254,9 @@ class LauncherTests(LauncherTest):
         self.assertEqual(args, [
             "powershell", "-NoProfile", "-ExecutionPolicy", "Bypass",
             "-File", str(Path(rl.__file__).resolve().parent / "session_window.ps1"),
-            "-Title", "Relay: _s", "-Session", "p18", "-Mode", "plan",
-            "-Settings", run + ".json", "-Close", run + ".close", "-Prompt", rl.PROMPT])
+            "Relay: _s", run + ".json", run + ".close",
+            "--resume", "p18", "--permission-mode", "plan",
+            "--settings", run + ".json", rl.start_message("_s", False)])
         self.assertEqual(kwargs, {"cwd": "work dir",
                                   "creationflags": subprocess.CREATE_NEW_CONSOLE})
 
@@ -216,10 +268,48 @@ class LauncherTests(LauncherTest):
         self.assertEqual(self.popen.calls[0][0], [
             "powershell", "-NoProfile", "-ExecutionPolicy", "Bypass",
             "-File", str(Path(rl.__file__).resolve().parent / "session_window.ps1"),
-            "-Title", "Relay: _s", "-Session", "p18", "-Mode", "plan",
-            "-Settings", run + ".json", "-Close", run + ".close",
-            "-Prompt", f"{rl.PROMPT} {rl.AUTO_ANSWER_PROMPT}",
-            "--disallowedTools", "AskUserQuestion"])
+            "Relay: _s", run + ".json", run + ".close",
+            "--resume", "p18", "--permission-mode", "plan",
+            "--disallowedTools", "AskUserQuestion",
+            "--settings", run + ".json", rl.start_message("_s", True)])
+
+    def test_first_start_creates_the_session_and_the_next_resumes_it(self):
+        folder = str(self.root / "_relay" / "_docs_session")
+        for started, expected in (
+                (False, ["--session-id", self.ID, "-n", "_docs_session"]),
+                (True, ["--resume", self.ID])):
+            for auto_answer in (False, True):
+                with self.subTest(started=started, auto_answer=auto_answer):
+                    self.start(folder=folder, name=self.ID, mode="plan",
+                               started=started, auto_answer=auto_answer)
+                    self.popen.processes[-1].exit()
+                    claude_args = self.popen.calls[-1][0][self.CLAUDE_ARGS:]
+                    question = ["--disallowedTools", "AskUserQuestion"] if auto_answer else []
+                    self.assertEqual(
+                        claude_args[:-2],
+                        expected + ["--permission-mode", "plan"] + question + ["--settings"])
+                    self.assertEqual(claude_args[-1], rl.start_message(folder, auto_answer))
+
+    def test_only_a_uuid_can_be_created(self):
+        with self.assertRaises(ValueError):
+            self.start(name="p18", started=False)
+        self.assertEqual(self.popen.calls, [])
+
+    def test_start_message_names_the_rules_and_the_state_file(self):
+        relay = self.root / "my relay"
+        folder = str(relay / "_docs_session")
+        rules = (f"First read {relay / 'ROUTING.md'} and your "
+                 f"{relay / '_docs_session' / 'STATE.md'}. ")
+        self.assertEqual(rl.start_message(folder, False), rules + rl.PROMPT)
+        self.assertEqual(rl.start_message(folder, True),
+                         f"{rules}{rl.PROMPT} {rl.AUTO_ANSWER_PROMPT}")
+        self.assertNotIn('"', rl.start_message(folder, True))
+
+    def test_window_script_passes_on_the_arguments_it_is_given(self):
+        script = (Path(rl.__file__).parent / "session_window.ps1").read_text("utf-8")
+        self.assertIn("$Title, $Settings, $Close, $ClaudeArgs = $args", script)
+        self.assertIn("Start-Process claude -ArgumentList $quoted", script)
+        self.assertNotIn("'--resume', $", script)
 
     def test_auto_answer_instruction(self):
         text = rl.AUTO_ANSWER_PROMPT
@@ -231,14 +321,14 @@ class LauncherTests(LauncherTest):
     def test_auto_answer_is_passed_to_the_hook(self):
         self.start(auto_answer=True)
         args = self.popen.calls[0][0]
-        settings = Path(args[args.index("-Settings") + 1]).read_text(encoding="utf-8")
+        settings = Path(args[self.SETTINGS]).read_text(encoding="utf-8")
         [hook] = json.loads(settings)["hooks"]["Stop"][0]["hooks"]
-        self.assertEqual(hook["args"][2:], [args[args.index("-Close") + 1], "auto-answer"])
+        self.assertEqual(hook["args"][2:], [args[self.CLOSE], "auto-answer"])
 
     def test_window_title_has_only_the_folder_name(self):
         self.start(folder=str(self.root / "_relay" / "_docs_session"))
         args = self.popen.calls[0][0]
-        self.assertEqual(args[args.index("-Title") + 1], "Relay: _docs_session")
+        self.assertEqual(args[self.TITLE], "Relay: _docs_session")
 
     def test_instruction(self):
         self.assertTrue(rl.PROMPT.startswith("check your relay inbox."))
@@ -251,8 +341,8 @@ class LauncherTests(LauncherTest):
     def test_settings_file_only_adds_the_end_of_turn_hook(self):
         self.start()
         args = self.popen.calls[0][0]
-        settings = args[args.index("-Settings") + 1]
-        close = args[args.index("-Close") + 1]
+        settings = args[self.SETTINGS]
+        close = args[self.CLOSE]
         data = json.loads(Path(settings).read_text(encoding="utf-8"))
         hook = {"type": "command", "command": rl.python_exe(),
                 "args": [str(Path(rl.__file__).resolve().parent / "stop_hook.py"),

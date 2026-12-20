@@ -1,16 +1,10 @@
 # Runs one Claude session in this window, and closes the window when it's finished.
 # Started by the Relay Monitor. The -Close file appears when the session says it's
 # finished (see stop_hook.py), or when Stop is clicked (then it contains "stop").
-# Arguments that aren't listed here go to claude as they are.
-param(
-    [Parameter(Mandatory)][string]$Title,
-    [Parameter(Mandatory)][string]$Session,
-    [Parameter(Mandatory)][string]$Mode,
-    [Parameter(Mandatory)][string]$Settings,
-    [Parameter(Mandatory)][string]$Close,
-    [Parameter(Mandatory)][string]$Prompt,
-    [Parameter(ValueFromRemainingArguments)][string[]]$ClaudeArgs
-)
+# Arguments: the window's title, the settings file and the close file. All the others go
+# to claude as they are. There's no param() block on purpose: PowerShell would otherwise
+# take arguments such as -n for itself.
+$Title, $Settings, $Close, $ClaudeArgs = $args
 $Nudges = [IO.Path]::ChangeExtension($Close, '.nudges')  # the count stop_hook.py keeps
 
 # Keep an error readable until a key is pressed or Stop is clicked.
@@ -24,11 +18,9 @@ function Wait-BeforeClosing {
 $Host.UI.RawUI.WindowTitle = $Title
 $code = 1
 try {
-    # The prompt comes last, after --settings: a flag that takes a list would swallow it.
-    $arguments = @('--resume', $Session, '--permission-mode', $Mode)
-    if ($ClaudeArgs) { $arguments += $ClaudeArgs }
-    $arguments += '--settings', "`"$Settings`"", "`"$Prompt`""
-    $claude = Start-Process claude -ArgumentList $arguments -NoNewWindow -PassThru -ErrorAction Stop
+    # Start-Process puts the arguments in one line without quotes, so add them here.
+    $quoted = $ClaudeArgs | ForEach-Object { "`"$_`"" }
+    $claude = Start-Process claude -ArgumentList $quoted -NoNewWindow -PassThru -ErrorAction Stop
     $null = $claude.Handle  # without this, ExitCode stays empty
     $closing = $false
     while (-not $claude.WaitForExit(500)) {
