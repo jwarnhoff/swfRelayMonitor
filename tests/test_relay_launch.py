@@ -386,6 +386,70 @@ class JobStateTests(LauncherTest):
         self.assertEqual(self.state("0001"), ("Stopped", "Stopped 14:32"))
 
 
+class ArchitectTests(LauncherTest):
+    ID = "6f1c2d3e-4a5b-4c6d-8e7f-0123456789ab"
+
+    def command(self, **changes):
+        values = {"session_id": self.ID, "name": "demo-architect", "mode": "plan",
+                  "prompt_file": "", "started": False, **changes}
+        return rl.architect_command(**values)
+
+    def prompt_file(self):
+        path = self.root / "my prompt.md"
+        path.write_text("x", encoding="utf-8")
+        return str(path)
+
+    def test_first_launch(self):
+        first = ["claude", "--session-id", self.ID, "-n", "demo-architect",
+                 "--permission-mode", "plan"]
+        self.assertEqual(self.command(), first)
+        prompt = self.prompt_file()
+        self.assertEqual(self.command(prompt_file=prompt),
+                         first + ["--append-system-prompt-file", prompt])
+
+    def test_later_launches(self):
+        resume = ["claude", "--resume", self.ID, "--permission-mode", "plan"]
+        self.assertEqual(self.command(started=True), resume)
+        prompt = self.prompt_file()
+        self.assertEqual(self.command(started=True, prompt_file=prompt),
+                         resume + ["--append-system-prompt-file", prompt])
+
+    def test_never_continues_or_skips_permissions(self):
+        for started in (False, True):
+            for mode in rl.PERMISSION_MODES:
+                text = " ".join(self.command(started=started, mode=mode))
+                for flag in ("--continue", " -c ", "dangerously", "bypass"):
+                    self.assertNotIn(flag, text)
+
+    def test_invalid_values_are_refused(self):
+        for changes in ({"mode": "bypassPermissions"}, {"mode": ""}, {"mode": "Plan"},
+                        {"session_id": ""}, {"session_id": "--continue"},
+                        {"session_id": self.ID[:-1]}, {"session_id": self.ID + "\n"},
+                        {"session_id": "{" + self.ID + "}"}, {"name": ""},
+                        {"name": "--continue"}, {"name": 'a" --continue "'}, {"name": "a\\"},
+                        {"prompt_file": str(self.root / "gone.md")}):
+            with self.subTest(changes=changes), self.assertRaises(ValueError):
+                self.command(**changes)
+
+    def test_opens_one_window_per_project(self):
+        self.assertFalse(self.launcher.architect_running("relay", self.ID))
+        command = self.command()
+        self.assertTrue(self.launcher.start_architect("relay", self.ID, command, "repo dir"))
+        [(args, kwargs)] = self.popen.calls
+        self.assertEqual(args, [
+            "powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File",
+            str(Path(rl.__file__).resolve().parent / "architect_window.ps1")] + command[1:])
+        self.assertEqual(kwargs, {"cwd": "repo dir",
+                                  "creationflags": subprocess.CREATE_NEW_CONSOLE})
+        self.assertTrue(self.launcher.architect_running("relay", "another id"))
+        self.assertTrue(self.launcher.architect_running("other relay", self.ID))
+        self.assertFalse(self.launcher.architect_running("other relay", "another id"))
+        self.assertFalse(self.launcher.start_architect("relay", self.ID, command, "repo dir"))
+        self.assertEqual(len(self.popen.calls), 1)
+        self.popen.processes[0].exit(0)
+        self.assertFalse(self.launcher.architect_running("relay", self.ID))
+
+
 class NewestLogTests(TempDirTest):
     def test_no_logs(self):
         self.assertIsNone(rl.newest_log(self.root / "logs", "p18"))

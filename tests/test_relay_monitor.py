@@ -7,6 +7,7 @@ import tempfile
 import time
 import tkinter as tk
 import unittest
+import uuid
 from pathlib import Path
 from unittest import mock
 
@@ -654,6 +655,121 @@ class PreflightPanelTests(ProjectWindowTest):
         self.assertEqual(self.start().reminder_label.cget("text"),
                          "Make sure this session isn't open anywhere else (your editor or "
                          "another terminal).")
+
+
+class ArchitectButtonTests(ProjectWindowTest):
+    ID = "6f1c2d3e-4a5b-4c6d-8e7f-0123456789ab"
+
+    def project(self, **fields):
+        write(self.tmp / "projects.json", json.dumps(
+            [{"name": "A", "relay_dir": "a/_relay", "repo_dir": "a", **fields}]))
+
+    def saved(self):
+        return json.loads((self.tmp / "projects.json").read_text(encoding="utf-8"))[0]
+
+    def state(self, monitor):
+        button = monitor.architect_button
+        return button.cget("text"), not button.instate(["disabled"])
+
+    def test_needs_a_repo_dir_that_exists(self):
+        self.two_projects()
+        monitor = self.start()
+        self.assertEqual(self.state(monitor), ("Architect", False))
+        self.assertIn("repo_dir", monitor.architect_tooltip.text)
+        self.project(repo_dir="gone")
+        monitor.check()
+        self.assertFalse(self.state(monitor)[1])
+        self.project()
+        monitor.check()
+        self.assertEqual(self.state(monitor), ("Architect", True))
+
+    def test_set_up_saves_a_new_uuid_and_starts_nothing(self):
+        self.project()
+        write(self.tmp / "a" / "prompt.md", "x")
+        monitor = self.start()
+
+        def run(dialog):
+            self.assertEqual(dialog.name.get(), "A-architect")
+            self.assertEqual(dialog.mode.get(), "default")
+            dialog.mode.set("plan")
+            dialog.prompt_file.set("a/prompt.md")  # relative to projects.json
+            dialog.save_button.invoke()
+        self.patch(rm.dialogs.ArchitectDialog, "run", run)
+        monitor.architect_button.invoke()
+        saved = self.saved()
+        self.assertEqual(str(uuid.UUID(saved["architect_session_id"], version=4)),
+                         saved["architect_session_id"])
+        self.assertEqual(saved["architect_prompt_file"], str(self.tmp / "a" / "prompt.md"))
+        self.assertEqual((saved["architect_name"], saved["architect_mode"],
+                          saved["architect_started"]), ("A-architect", "plan", False))
+        self.assertEqual(self.popen.calls, [])
+
+    def test_set_up_shows_a_problem_and_saves_nothing(self):
+        self.project()
+        monitor = self.start()
+
+        def run(dialog):
+            dialog.prompt_file.set(str(self.tmp / "gone.md"))
+            dialog.save_button.invoke()
+            self.assertIn("gone.md", dialog.error.cget("text"))
+            dialog.destroy()
+        self.patch(rm.dialogs.ArchitectDialog, "run", run)
+        monitor.architect_button.invoke()
+        self.assertNotIn("architect_session_id", self.saved())
+
+    def test_first_launch_then_resume(self):
+        self.project(architect_session_id=self.ID)
+        monitor = self.start()
+        monitor.architect_button.invoke()
+        self.assertEqual(self.popen.calls[0][1]["cwd"], str(self.tmp / "a"))
+        self.assertIn("--session-id", self.popen.calls[0][0])
+        self.assertIs(self.saved()["architect_started"], True)
+        self.assertEqual(self.state(monitor), ("Architect running", False))
+        self.assertEqual(monitor.message.cget("text"), "")
+        monitor.architect_button.invoke()
+        self.assertEqual(len(self.popen.calls), 1)
+
+        self.popen.processes[0].exit(0)
+        monitor.check()
+        self.assertEqual(self.state(monitor), ("Architect", True))
+        monitor.architect_button.invoke()
+        self.assertIn("--resume", self.popen.calls[1][0])
+        self.assertEqual(self.asked, [])
+
+    def test_running_belongs_to_its_project(self):
+        write(self.tmp / "projects.json", json.dumps(
+            [{"name": "A", "relay_dir": "a/_relay", "repo_dir": "a",
+              "architect_session_id": self.ID},
+             {"name": "B", "relay_dir": "b/_relay", "repo_dir": "b"}]))
+        monitor = self.start()
+        monitor.architect_button.invoke()
+        self.switch(monitor, "B")
+        self.assertEqual(self.state(monitor), ("Architect", True))
+        self.switch(monitor, "A")
+        self.assertEqual(self.state(monitor), ("Architect running", False))
+
+    def test_invalid_settings_are_refused(self):
+        for fields in ({"architect_session_id": "nonsense"},
+                       {"architect_session_id": self.ID,
+                        "architect_mode": "bypassPermissions"}):
+            with self.subTest(fields=fields):
+                self.project(**fields)
+                monitor = self.start()
+                monitor.architect_button.invoke()
+                self.assertEqual(self.popen.calls, [])
+                self.assertIn("architect_", monitor.message.cget("text"))
+                self.assertNotIn("architect_started", self.saved())
+
+    def test_window_that_ends_with_an_error_is_explained(self):
+        self.project(architect_session_id=self.ID, architect_started=True)
+        monitor = self.start()
+        monitor.architect_button.invoke()
+        self.popen.processes[0].exit(1)
+        deadline = time.monotonic() + 5
+        while "architect_started" not in monitor.message.cget("text"):
+            self.assertLess(time.monotonic(), deadline, "not explained")
+            self.root.update()
+            time.sleep(0.02)
 
 
 if __name__ == "__main__":

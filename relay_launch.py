@@ -1,9 +1,12 @@
-"""The Start button's logic: opens a builder session in its own window.
+"""The Start and Architect buttons' logic: opens Claude sessions in their own windows.
 
 Reads two fields from a session's STATE.md and starts one fixed command in a
 PowerShell window (session_window.ps1), which closes when the session says it's
 finished (stop_hook.py). Nothing here writes to the relay; the only files
 written are the launch log and the run files in the tool folder.
+
+The architect is different: it's long-running, so its window (architect_window.ps1)
+never closes by itself.
 """
 
 import itertools
@@ -34,6 +37,7 @@ PROMPT = ("check your relay inbox. The owner is often away from this window, so 
           "you are waiting for an answer or for work that is still running.")
 PERMISSION_MODES = ("default", "acceptEdits", "plan", "auto")
 WINDOW_CLOSED = 0xC000013A  # exit code when a console window is closed by hand
+UUID_RE = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}", re.I)
 SESSION_NAME_RE = re.compile(r"[A-Za-z0-9_-]{1,64}")
 
 
@@ -117,6 +121,39 @@ def build_command(folder, session_name, mode, settings_file, close_file):
             "-Settings", str(settings_file), "-Close", str(close_file), "-Prompt", PROMPT]
 
 
+def architect_problem(session_id, name, mode, prompt_file):
+    """What's wrong with a project's architect settings, or None."""
+    if not UUID_RE.fullmatch(session_id):
+        return "architect_session_id isn't a valid UUID"
+    if mode not in PERMISSION_MODES:
+        return (f"architect_mode is {mode or 'empty'}, which isn't allowed: "
+                f"use {', '.join(PERMISSION_MODES[:-1])} or {PERMISSION_MODES[-1]}")
+    # PowerShell can't pass a double quote on safely, and a backslash can undo quoting.
+    if (not 0 < len(name) <= 80 or not name.isprintable() or name.startswith("-")
+            or '"' in name or "\\" in name):
+        return ("architect_name needs 1 to 80 characters, without \" or \\, "
+                "and can't start with -")
+    if prompt_file and not os.path.isfile(prompt_file):
+        return f"architect_prompt_file doesn't exist: {prompt_file}"
+    return None
+
+
+def architect_command(session_id, name, mode, prompt_file, started):
+    """The claude command as a list: creates the session the first time, then resumes it.
+
+    Always by its own ID. --continue could reopen a builder in the same folder.
+    """
+    problem = architect_problem(session_id, name, mode, prompt_file)
+    if problem:
+        raise ValueError(problem)
+    command = (["claude", "--resume", session_id] if started
+               else ["claude", "--session-id", session_id, "-n", name])
+    command += ["--permission-mode", mode]
+    if prompt_file:
+        command += ["--append-system-prompt-file", prompt_file]
+    return command
+
+
 def hook_settings(log_file, close_file):
     """Claude Code settings that add stop_hook.py to the session's own settings."""
     hook = {"type": "command", "command": python_exe(),
@@ -198,6 +235,7 @@ class Launcher:
         self.logs_dir = Path(logs_dir)
         self._popen = popen
         self._runs = {}  # relay folder -> its latest Run
+        self._architects = []  # (relay folder, session ID, process)
 
     def run_for(self, folder):
         """The latest run started for this relay folder, or None."""
@@ -242,3 +280,19 @@ class Launcher:
         except OSError as exc:
             raise LogError(str(exc)) from exc
         return True
+
+    def architect_running(self, relay_dir, session_id):
+        """True if an architect window started here is still open for this project."""
+        self._architects = [a for a in self._architects if a[2].poll() is None]
+        return any(relay_dir == r or session_id.lower() == i for r, i, _ in self._architects)
+
+    def start_architect(self, relay_dir, session_id, command, repo_dir):
+        """Open the architect's window and return its process, or None if one is open."""
+        if self.architect_running(relay_dir, session_id):
+            return None
+        process = self._popen(
+            ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass",
+             "-File", str(TOOL_DIR / "architect_window.ps1")] + command[1:],
+            cwd=repo_dir, creationflags=subprocess.CREATE_NEW_CONSOLE)
+        self._architects.append((relay_dir, session_id.lower(), process))
+        return process

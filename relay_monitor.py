@@ -9,7 +9,8 @@ window for one round of work; the row shows how the run is going, and the panel
 below the table shows the waiting job before you start it. The window never takes
 focus.
 
-It can switch between projects, each with its own relay. It only writes to a relay or project when you create a new relay
+It can switch between projects, each with its own relay, and open a project's
+architect session. It only writes to a relay or project when you create a new relay
 or a new session (see relay_create.py).
 
 Start with relay_monitor.bat (pythonw, no console).
@@ -18,6 +19,7 @@ Start with relay_monitor.bat (pythonw, no console).
 import os
 import time
 import tkinter as tk
+import uuid
 from pathlib import Path
 from tkinter import filedialog, font, messagebox, simpledialog, ttk
 
@@ -264,6 +266,10 @@ class RelayMonitor:
                 ("New relay…", self._new_relay),
                 ("New session…", self._new_session))):
             ttk.Button(bar, text=text, command=command).grid(row=0, column=2 + i, padx=(0, 4))
+        self.architect_button = ttk.Button(bar, text="Architect", width=17,
+                                           command=self._open_architect)
+        self.architect_button.grid(row=0, column=5, padx=(8, 0))
+        self.architect_tooltip = Tooltip(self.architect_button)
 
     def _build_preflight(self, root):
         """The panel below the table: the selected row's job, before it's started."""
@@ -331,6 +337,7 @@ class RelayMonitor:
             self._sessions, self._states = [], {}
             self._selected = None
             self._fill_table([])
+        self._update_architect_button()
         problem = relay_problem(self._project, self.env_path, self.projects_path)
         if problem:
             self._show_error("\n".join(filter(None, (registry_problem, problem))))
@@ -539,6 +546,86 @@ class RelayMonitor:
                 return name.strip()
             messagebox.showerror("Project name", problem, parent=self.root)
             suggestion = name
+
+    # ------------------------------------------------------------ architect
+
+    def _architect_running(self):
+        return self._project is not None and self.launcher.architect_running(
+            self._project.relay_dir, self._project.architect_session_id)
+
+    def _update_architect_button(self):
+        running = self._architect_running()
+        has_repo = self._project is not None and os.path.isdir(self._project.repo_dir)
+        self.architect_button.configure(text="Architect running" if running else "Architect")
+        self._enable(self.architect_button, has_repo and not running)
+        self.architect_tooltip.text = "" if has_repo or running else (
+            "This project needs a repo_dir that exists, in projects.json")
+
+    def _open_architect(self):
+        """A click on Architect: set it up the first time, after that open its window."""
+        self._load_projects()  # projects.json can have changed since the last check
+        project = self._project
+        self._update_architect_button()
+        if self.architect_button.instate(["disabled"]):
+            return
+        if not project.architect_session_id:
+            self._set_up_architect(project)
+            return
+        try:
+            command = rl.architect_command(
+                project.architect_session_id, project.architect_name, project.architect_mode,
+                project.architect_prompt_file, project.architect_started)
+            process = self.launcher.start_architect(
+                project.relay_dir, project.architect_session_id, command, project.repo_dir)
+        except ValueError as exc:
+            self._show_message(f"The architect wasn't started: {exc}")
+            return
+        except OSError as exc:
+            self._show_message(f"The architect couldn't be started: {exc}")
+            return
+        self.message.configure(text="")
+        if not project.architect_started:
+            try:
+                rp.update_project(self.projects_path, project.name, {"architect_started": True})
+            except rp.RegistryError as exc:
+                self._show_message("The architect was started, but architect_started couldn't "
+                                   f"be set to true. {exc}")
+        self._update_architect_button()
+        self._watch_architect(process, project.name)
+
+    def _set_up_architect(self, project):
+        def save(name, prompt_file, mode):
+            if prompt_file:  # a relative path starts at projects.json, as when it's read
+                prompt_file = os.path.normpath(self.projects_path.parent / prompt_file)
+            session_id = str(uuid.uuid4())
+            problem = rl.architect_problem(session_id, name, mode, prompt_file)
+            if problem:
+                return problem
+            try:
+                rp.update_project(self.projects_path, project.name, {
+                    "architect_session_id": session_id, "architect_name": name,
+                    "architect_prompt_file": prompt_file, "architect_mode": mode,
+                    "architect_started": False})
+            except rp.RegistryError as exc:
+                return str(exc)
+            self.message.configure(text="The architect is set up. Click Architect to open it.",
+                                   foreground="")
+            return None
+
+        dialogs.ArchitectDialog(self.root, project, save).run()
+
+    def _watch_architect(self, process, name):
+        """Enable the button again as soon as the window is closed."""
+        code = process.poll()
+        if code is None:
+            self.root.after(WATCH_MS, lambda: self._watch_architect(process, name))
+            return
+        self.check()
+        if code not in (0, rl.WINDOW_CLOSED):
+            self._show_message(
+                f"The architect window of {name} ended with an error. If Claude said there's no "
+                "such conversation, set architect_started to false in projects.json. If it said "
+                "the ID is already in use, set it to true.")
 
     # ------------------------------------------------------------ creating
 
