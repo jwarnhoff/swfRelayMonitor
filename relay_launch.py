@@ -26,7 +26,10 @@ TOOL_DIR = Path(__file__).resolve().parent
 DONE_LINE = "RELAY RUN COMPLETE"  # the session ends its last message with this
 # The monitor never writes to the relay, so the session itself has to report a problem.
 # No double quotes in here: PowerShell would lose them.
-PROMPT = ("check your relay inbox. The owner is often away from this window, so do not ask "
+PROMPT = ("check your relay inbox. Mark a to_builder message read as soon as you start "
+          "acting on it, and done when that work is finished. Before you end the run, check "
+          "your to_builder folder again and handle any new message that arrived while you "
+          "were working. The owner is often away from this window, so do not ask "
           "about small choices: decide, go on, and mention it in your report. Stop only at "
           "the gates in your project rules, or before anything costly or hard to undo. If "
           "there is nothing new, you are finished. At such a gate, or if you cannot complete "

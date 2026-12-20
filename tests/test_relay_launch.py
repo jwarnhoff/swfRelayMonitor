@@ -312,6 +312,16 @@ class LauncherTests(LauncherTest):
                          f"{rules}{rl.PROMPT} {rl.AUTO_ANSWER_PROMPT}")
         self.assertNotIn('"', rl.start_message(folder, True))
 
+    def test_start_message_has_the_two_message_rules(self):
+        for auto_answer in (False, True):
+            message = rl.start_message("_s", auto_answer)
+            self.assertIn(
+                "Mark a to_builder message read as soon as you start acting on it, and done "
+                "when that work is finished. Before you end the run, check your to_builder "
+                "folder again and handle any new message that arrived while you were working.",
+                message)
+            self.assertNotIn('"', message)
+
     def test_window_script_passes_on_the_arguments_it_is_given(self):
         script = (Path(rl.__file__).parent / "session_window.ps1").read_text("utf-8")
         self.assertIn("$Title, $Settings, $Close, $ClaudeArgs = $args", script)
