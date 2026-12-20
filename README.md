@@ -2,9 +2,30 @@
 
 A small Windows desktop window over a file-based relay between AI coding sessions.
 
-In this kind of relay, an "architect" session and one or more "builder" sessions work together by leaving each other Markdown files in a shared folder. Relay Monitor shows, for each session, the latest message in each direction and whether it has been read. It can also open a builder session in its own window for one round of work when a message is waiting for it.
+## How it works
 
-Watching is read-only, and the monitor never runs git. It writes to a project only when you create a relay or a session with it, and it asks first. Those actions only add: they never change, rename or delete what's there. Nothing starts without your click.
+Think of a small render farm:
+
+| Render farm | Here | What it does |
+|---|---|---|
+| Supervisor | The architect session | Plans the work and puts jobs in the queue |
+| Job queue | The relay, a shared folder of Markdown messages | Holds each job until you release it |
+| Workers | Builder sessions | Each takes one job, does it, reports back and closes |
+| Dailies | Logs and stop reports | What you review afterwards |
+
+You're the one who releases the jobs. When the architect leaves a job for a builder, it waits as `Suspended`. You read it in the [pre-flight panel](#the-pre-flight-panel) and click **Start**. Nothing starts without your click.
+
+A job is in one of these states, shown in the **run** column:
+
+| State | Meaning |
+|---|---|
+| `Suspended` | A new message is waiting for the builder, and nothing is running |
+| `Running 12m` | The builder's window is open. It may be waiting for your answer |
+| `Complete 14:32` | It finished cleanly |
+| `Failed 14:32`, in red | It ended with an error |
+| `Stopped 14:32` | You clicked Stop, or closed the window yourself |
+
+Watching is read-only, and the monitor never runs git. It writes to a project only when you create a relay or a session with it, and it asks first. Those actions only add: they never change, rename or delete what's there.
 
 ## The folder layout it expects
 
@@ -22,19 +43,22 @@ C:\path\to\relay\
 
 - A session is any subfolder with a `to_architect\` or `to_builder\` folder. `_to_delete` is skipped.
 - Message file names start with a four-digit number and end in `.md`. The highest number is the latest message.
-- Each message starts with a header of `key: value` lines, ending at the first blank line. The monitor uses `status:`, which is `new`, `read` or `done`:
+- Each message starts with a header of `key: value` lines, ending at the first blank line. The monitor uses `status:`, which is `new`, `read` or `done`. The pre-flight panel also shows `from:`, `sent:`, `type:`, `re:` and `tools:`, if they're there:
 
 ```
 from: architect
 to: builder
+sent: 2026-01-31 09:15
+type: task
+re: login page
 status: new
 
-The message itself. The monitor never reads this part.
+The message itself. The pre-flight panel shows its first 20 lines.
 ```
 
 ## What you need
 
-Python 3.12 or newer with tkinter (the python.org installer for Windows includes it). There are no packages to install. The tool is made for Windows, and the Start button works only there. That button also needs [Claude Code](https://claude.com/claude-code), with `claude` on your PATH.
+Python 3.12 or newer with tkinter (the python.org installer for Windows includes it). It needs no other packages. The tool is made for Windows, and the Start and Architect buttons work only there. They also need [Claude Code](https://claude.com/claude-code), with `claude` on your PATH.
 
 ## Setup
 
@@ -64,7 +88,7 @@ Python 3.12 or newer with tkinter (the python.org installer for Windows includes
    RELAY_DIR=../relay
    ```
 
-3. Start the tool: double-click `relay_monitor.bat`, or run `python relay_monitor.py`.
+3. Start the tool: double-click `relay_monitor.bat`, or run `python relay_monitor.py`. For a `relay-monitor` command, see [Installing it as a command](#installing-it-as-a-command).
 
 `.env` is never committed (it's git-ignored), so your paths stay on your machine. `settings.json` is created by the tool; you don't need to make it.
 
@@ -73,6 +97,18 @@ Python 3.12 or newer with tkinter (the python.org installer for Windows includes
 If `RELAY_DIR` is missing or the folder doesn't exist, the window says so. It reads `.env` again on every check, so you don't need to restart.
 
 To start it at login, press `Win+R`, open `shell:startup`, and put a shortcut to `relay_monitor.bat` there.
+
+## Installing it as a command
+
+This is optional. In this repository's folder, run:
+
+```
+pip install -e .
+```
+
+Then `relay-monitor` opens the window from any folder. If the command isn't found, pip put it in a folder that isn't on your PATH. Pip names that folder in a warning, and `pip show -f swf-relay-monitor` lists where `relay-monitor.exe` is.
+
+**Only this editable install (`-e`) is supported.** The tool uses files in its own folder: `templates/`, `session_window.ps1`, `architect_window.ps1`, `stop_hook.py`, `.env` and `settings.json`. A plain `pip install .` copies only the Python modules, so those files would be missing. Keep this folder where it is after installing. If you move it, run the command again.
 
 ## Projects
 
@@ -93,7 +129,8 @@ The list is in `projects.json` in this folder (git-ignored). The buttons fill it
 ```
 
 - Write each backslash twice. Relative paths start from this folder.
-- `repo_dir` is optional. New session's **Browse…** button starts there.
+- `repo_dir` is optional. New session's **Browse…** button starts there, and the [Architect button](#the-architect-button) needs it.
+- The `architect_...` fields in the example are optional too. The Architect button fills them in.
 - While `projects.json` is missing or empty, the monitor uses `RELAY_DIR` from `.env` as a project named "default". When you add your first project with a button, "default" is copied into the list, so you keep it. After that, `RELAY_DIR` is no longer used.
 
 ## Starting a new relay
@@ -163,7 +200,7 @@ The **quiet** column shows, for example, `quiet 4h` when a builder seems to have
 
 ## Running a session
 
-When a builder has a new message, **Start** opens its session in a new PowerShell window, after asking you to confirm. You can watch it work, answer its questions and approve commands, as in any Claude Code window. When the work is finished, the window closes itself.
+When a builder has a new message, **Start** opens its session in a new PowerShell window straight away, so read the pre-flight panel first. You can watch it work, answer its questions and approve commands, as in any Claude Code window. When the work is finished, the window closes itself.
 
 It runs this, in the session's work folder:
 
@@ -190,15 +227,20 @@ Auto mode doesn't check what a command costs. If a command can spend money, put 
 
 If the relay is outside the session's work folder, add it to `permissions.additionalDirectories` in that folder's `.claude/settings.local.json`, so the session can write its reports without asking.
 
+### The pre-flight panel
+
+The panel below the table shows the selected row. Click a row to select it. Until you do, it's the first row with a waiting job.
+
+- **The job:** the latest `new` message in `to_builder`, with its number, its `from`, `sent`, `type` and `re` lines (`?` if one is missing) and the first 20 lines of its text. Without a `new` message, it says "Nothing waiting".
+- **Where:** the session's work folder, and the git branch checked out there. The monitor reads the branch from the `.git` folder; it doesn't run git.
+- **Tools:** the message's `tools:` line, if it has one.
+- **Mode:** the permission mode Start will use.
+
+Start doesn't ask for confirmation, so also check that the session isn't open anywhere else: two copies of one session can lose messages. The monitor only knows about windows it opened since it was last started.
+
 ### The row
 
-The **run** column shows how the latest run is going. It stays until the next Start on that row:
-
-- `running 12m`: the window is open. It may be waiting for your answer.
-- `done 14:32`: the session finished, or you typed `/exit`.
-- `failed 14:32 (exit 1)`, in red: Claude ended with an error. The window stays open until you press a key, so you can read it.
-- `stopped 14:32`: you clicked Stop.
-- `closed 14:32`: you closed the window yourself.
+The **run** column shows the [job's state](#how-it-works). After a run, it stays until a new job arrives or you click Start again. If a job failed or was stopped while its message is still `new`, the row shows that, not `Suspended`, and you can start it again. After an error, the window stays open until you press a key, so you can read it.
 
 **Log** opens the session's latest log, with each of Claude's messages. **Stop** closes the window, after asking you to confirm. A command that Claude had already started, such as a test run, may still finish by itself.
 
@@ -221,7 +263,38 @@ Start is enabled only when all of these are true. If it's disabled, point at it 
 - `CLAUDE_PERMISSION_MODE` is one of the allowed values.
 - No window the monitor opened for that session is still open.
 
-Before you confirm, make sure the session isn't open anywhere else: two copies of one session can lose messages. The monitor only knows about windows it opened since it was last started. If you close the monitor during a run, the session's window stays open and still closes itself when it's finished.
+If you close the monitor during a run, the session's window stays open and still closes itself when it's finished.
+
+## The Architect button
+
+Use this if a project's architect is a Claude Code session. If it's a chat in a desktop app, you don't need it.
+
+**Architect**, in the top bar, works when the project has a `repo_dir` that exists in `projects.json`.
+
+1. The first click opens a small dialog. Choose a name, a permission mode and, if you like, a text file with standing instructions. The monitor makes a new session ID and saves it all in `projects.json`. Nothing starts yet.
+2. The next click opens the architect in its own window, in `repo_dir`:
+
+   ```
+   claude --session-id <id> -n <name> --permission-mode <mode> [--append-system-prompt-file <file>]
+   ```
+
+3. After that, each click resumes the same session:
+
+   ```
+   claude --resume <id> --permission-mode <mode> [--append-system-prompt-file <file>]
+   ```
+
+The architect is long-running, so its window stays open until you leave Claude. Until then, the button says "Architect running" and is disabled. The monitor only knows about windows it opened since it was last started.
+
+| Field in `projects.json` | Meaning | Default |
+|---|---|---|
+| `architect_session_id` | The session's ID, a UUID. Leave it out, and the button makes one | none |
+| `architect_name` | The session's name in Claude Code | `<project name>-architect` |
+| `architect_prompt_file` | A text file with standing instructions | none |
+| `architect_mode` | `default`, `acceptEdits`, `plan` or `auto` | `default` |
+| `architect_started` | `true` once the session has been opened | `false` |
+
+Claude only saves a session once you've sent it a message. If you close the first window before that, the next click says "No conversation found". Set `architect_started` to `false` and click again.
 
 ## Tests
 
