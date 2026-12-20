@@ -151,6 +151,7 @@ class RelayMonitor:
         self._relay_dir = ""  # its relay folder
         self._sessions = []  # last scan, so a new quiet setting shows at once
         self._mode = ""  # permission mode for runs, from the last check
+        self._auto_answer = ""  # the AUTO_ANSWER setting, from the last check
         self._states = {}  # session folder name -> STATE.md fields, from the last scan
         self._selected = None  # session folder name of the row that was clicked
 
@@ -354,6 +355,7 @@ class RelayMonitor:
         self.message.configure(text="")
         self._blink()
         self._mode = relay_env.permission_mode(self.env_path)
+        self._auto_answer = relay_env.auto_answer(self.env_path)
         self._sessions = sessions
         self._states = {session.name: self._read_state(session.name) for session in sessions}
         self._fill_table(sessions)
@@ -459,6 +461,8 @@ class RelayMonitor:
             details.append(f"Tools: {job.header['tools']}")
         allowed = "" if self._mode in rl.PERMISSION_MODES else " (not allowed)"
         details.append(f"Mode: {self._mode}{allowed}")
+        allowed = "" if self._auto_answer in rl.AUTO_ANSWER_VALUES else " (not allowed)"
+        details.append(f"Auto-answer: {self._auto_answer}{allowed}")
         self._set_preflight(f"{session.name}: {title}", job.body if job else "",
                             "\n".join(details))
 
@@ -755,7 +759,7 @@ class RelayMonitor:
     def _start_problem(self, session):
         state = self._states.get(session.name)
         running = self.launcher.is_running(self._key(session.name), state and state["session_name"])
-        return rl.start_problem(session, state, running, self._mode)
+        return rl.start_problem(session, state, running, self._mode, self._auto_answer)
 
     def _start(self, index):
         """A click on a Start button: check again, then start one run."""
@@ -767,6 +771,7 @@ class RelayMonitor:
         self._sessions[index] = session
         self._selected = folder
         self._mode = mode = relay_env.permission_mode(self.env_path)
+        self._auto_answer = relay_env.auto_answer(self.env_path)
         problem = self._start_problem(session)
         if problem:
             self._fill_table(self._sessions)
@@ -775,7 +780,8 @@ class RelayMonitor:
         name, work_folder = state["session_name"], state["work_folder"]
         waiting = self._waiting(session)
         try:
-            self.launcher.start(key, name, work_folder, mode, job=waiting and waiting[0])
+            self.launcher.start(key, name, work_folder, mode, job=waiting and waiting[0],
+                                auto_answer=self._auto_answer == "on")
         except rl.LogError as exc:
             self._show_message(f"{folder} was started, but not added to launch_log.txt: {exc}")
         except FileNotFoundError:

@@ -117,9 +117,9 @@ class StartProblemTests(TempDirTest):
         [session] = rc.scan_relay(self.relay)
         return session
 
-    def problem(self, session, running=False, mode="acceptEdits"):
+    def problem(self, session, running=False, mode="acceptEdits", auto_answer="on"):
         state = rl.read_state(self.relay / "_s" / "STATE.md")
-        return rl.start_problem(session, state, running, mode)
+        return rl.start_problem(session, state, running, mode, auto_answer)
 
     def test_all_conditions_met(self):
         self.assertIsNone(self.problem(self.session()))
@@ -160,6 +160,13 @@ class StartProblemTests(TempDirTest):
                 self.assertIn("CLAUDE_PERMISSION_MODE", problem)
                 self.assertIn(mode, problem)
 
+    def test_auto_answer_must_be_on_or_off(self):
+        session = self.session()
+        for value in ("on", "off"):
+            self.assertIsNone(self.problem(session, auto_answer=value))
+        problem = self.problem(session, auto_answer="no")
+        self.assertIn("AUTO_ANSWER is no", problem)
+
     def test_only_the_latest_message_counts(self):
         self.assertIsNone(self.problem(self.session(("read", "new"))))
         self.assertIn("new message", self.problem(self.session(("new", "read"))))
@@ -182,8 +189,8 @@ class LauncherTest(TempDirTest):
         self.logs = self.root / "logs"
         self.launcher = rl.Launcher(self.log, self.logs, popen=self.popen)
 
-    def start(self, folder="_s", name="p18", work="work dir", mode="acceptEdits"):
-        return self.launcher.start(folder, name, work, mode)
+    def start(self, folder="_s", name="p18", work="work dir", mode="acceptEdits", **kwargs):
+        return self.launcher.start(folder, name, work, mode, **kwargs)
 
 
 class LauncherTests(LauncherTest):
@@ -200,6 +207,33 @@ class LauncherTests(LauncherTest):
             "-Settings", run + ".json", "-Close", run + ".close", "-Prompt", rl.PROMPT])
         self.assertEqual(kwargs, {"cwd": "work dir",
                                   "creationflags": subprocess.CREATE_NEW_CONSOLE})
+
+    def test_exact_command_with_auto_answer(self):
+        at = time.mktime((2026, 1, 31, 14, 32, 5, 0, 0, -1))
+        with mock.patch.object(rl.time, "time", return_value=at):
+            self.start(mode="plan", auto_answer=True)
+        run = str(self.logs / "p18_2026-01-31_143205")
+        self.assertEqual(self.popen.calls[0][0], [
+            "powershell", "-NoProfile", "-ExecutionPolicy", "Bypass",
+            "-File", str(Path(rl.__file__).resolve().parent / "session_window.ps1"),
+            "-Title", "Relay: _s", "-Session", "p18", "-Mode", "plan",
+            "-Settings", run + ".json", "-Close", run + ".close",
+            "-Prompt", f"{rl.PROMPT} {rl.AUTO_ANSWER_PROMPT}",
+            "--disallowedTools", "AskUserQuestion"])
+
+    def test_auto_answer_instruction(self):
+        text = rl.AUTO_ANSWER_PROMPT
+        self.assertTrue(text.startswith("Nobody can answer questions during this run."))
+        self.assertIn("under a heading Decided without you", text)
+        self.assertIn("This does not apply to the gates in your project rules", text)
+        self.assertNotIn('"', text)
+
+    def test_auto_answer_is_passed_to_the_hook(self):
+        self.start(auto_answer=True)
+        args = self.popen.calls[0][0]
+        settings = Path(args[args.index("-Settings") + 1]).read_text(encoding="utf-8")
+        [hook] = json.loads(settings)["hooks"]["Stop"][0]["hooks"]
+        self.assertEqual(hook["args"][2:], [args[args.index("-Close") + 1], "auto-answer"])
 
     def test_window_title_has_only_the_folder_name(self):
         self.start(folder=str(self.root / "_relay" / "_docs_session"))

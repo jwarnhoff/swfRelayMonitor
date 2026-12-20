@@ -6,8 +6,9 @@ A real environment variable with the same name takes priority over .env.
 import os
 from pathlib import Path
 
-KEYS = ("RELAY_DIR", "CLAUDE_PERMISSION_MODE")
+KEYS = ("RELAY_DIR", "CLAUDE_PERMISSION_MODE", "AUTO_ANSWER")
 PERMISSION_MODE_DEFAULT = "acceptEdits"
+AUTO_ANSWER_DEFAULT = "on"
 
 
 def read_env(path):
@@ -49,3 +50,8 @@ def relay_dir(env_path, environ=os.environ):
 def permission_mode(env_path, environ=os.environ):
     """The permission mode for runs, as written. It may not be an allowed one."""
     return _setting("CLAUDE_PERMISSION_MODE", env_path, environ) or PERMISSION_MODE_DEFAULT
+
+
+def auto_answer(env_path, environ=os.environ):
+    """'on' or 'off', in lower case. Anything else is returned too, to be refused."""
+    return _setting("AUTO_ANSWER", env_path, environ).lower() or AUTO_ANSWER_DEFAULT

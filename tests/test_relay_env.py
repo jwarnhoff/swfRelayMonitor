@@ -123,5 +123,26 @@ class PermissionModeTests(EnvTest):
         self.assertEqual(self.mode(CLAUDE_PERMISSION_MODE="plan"), "plan")
 
 
+class AutoAnswerTests(EnvTest):
+    def value(self, **environ):
+        return relay_env.auto_answer(self.env, environ)
+
+    def test_on_when_missing_or_empty(self):
+        self.assertEqual(self.value(), "on")  # no .env
+        self.write("RELAY_DIR=relay\nAUTO_ANSWER=\n")
+        self.assertEqual(self.value(), "on")
+
+    def test_on_off_and_anything_else_as_written(self):
+        # Like the permission mode, it's checked where it's used.
+        for text, value in (("on", "on"), ("off", "off"), ("Off", "off"), ("no", "no")):
+            with self.subTest(text=text):
+                self.write(f"AUTO_ANSWER={text}\n")
+                self.assertEqual(self.value(), value)
+
+    def test_environment_variable_overrides_env_file(self):
+        self.write("AUTO_ANSWER=on\n")
+        self.assertEqual(self.value(AUTO_ANSWER="off"), "off")
+
+
 if __name__ == "__main__":
     unittest.main()

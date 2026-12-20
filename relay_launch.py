@@ -35,6 +35,17 @@ PROMPT = ("check your relay inbox. The owner is often away from this window, so 
           "written to the architect because you cannot go on, end your last message with the "
           f"line {DONE_LINE}, and this window closes by itself. Leave that line out while "
           "you are waiting for an answer or for work that is still running.")
+# Added to PROMPT when auto-answer is on.
+AUTO_ANSWER_PROMPT = (
+    "Nobody can answer questions during this run. Wherever you would ask a question or "
+    "choose between options, choose the option you would recommend and carry on. In your "
+    "next report to the architect, list every such choice under a heading Decided without "
+    "you: one line each with what you chose, the main alternative, and why. This does not "
+    "apply to the gates in your project rules (money, merges, anything only the owner may "
+    "decide, a design choice no plan covers): those still stop, with a report to the "
+    "architect.")
+AUTO_ANSWER_VALUES = ("on", "off")
+AUTO_ANSWER_ARG = "auto-answer"  # tells stop_hook.py that it's on
 PERMISSION_MODES = ("default", "acceptEdits", "plan", "auto")
 WINDOW_CLOSED = 0xC000013A  # exit code when a console window is closed by hand
 UUID_RE = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}", re.I)
@@ -75,7 +86,7 @@ def valid_session_name(name):
     return SESSION_NAME_RE.fullmatch(name) is not None and not name.startswith("-")
 
 
-def start_problem(session, state, running, mode):
+def start_problem(session, state, running, mode, auto_answer):
     """Why the session can't be started now, or None if it can."""
     if state is None:
         return f"{STATE_FILE} is missing or can't be read"
@@ -93,6 +104,8 @@ def start_problem(session, state, running, mode):
     if mode not in PERMISSION_MODES:
         return (f"CLAUDE_PERMISSION_MODE is {mode}, which isn't allowed: "
                 f"use {', '.join(PERMISSION_MODES[:-1])} or {PERMISSION_MODES[-1]}")
+    if auto_answer not in AUTO_ANSWER_VALUES:
+        return f"AUTO_ANSWER is {auto_answer}, which isn't allowed: use on or off"
     if running:
         return "A run started from here is still going"
     builder = session.folders.get("to_builder")
@@ -109,16 +122,21 @@ def python_exe():
     return str(python if python.exists() else sys.executable)
 
 
-def build_command(folder, session_name, mode, settings_file, close_file):
-    """The argument list for the session's window."""
+def build_command(folder, session_name, mode, settings_file, close_file, auto_answer=False):
+    """The argument list for the session's window.
+
+    session_window.ps1 passes everything after the prompt on to claude as it is.
+    """
     if not valid_session_name(session_name):
         raise ValueError(f"invalid session name: {session_name!r}")
     if mode not in PERMISSION_MODES:
         raise ValueError(f"permission mode not allowed: {mode!r}")
+    prompt = f"{PROMPT} {AUTO_ANSWER_PROMPT}" if auto_answer else PROMPT
+    extra = ["--disallowedTools", "AskUserQuestion"] if auto_answer else []
     return ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass",
             "-File", str(TOOL_DIR / "session_window.ps1"),
             "-Title", f"Relay: {os.path.basename(folder)}", "-Session", session_name, "-Mode", mode,
-            "-Settings", str(settings_file), "-Close", str(close_file), "-Prompt", PROMPT]
+            "-Settings", str(settings_file), "-Close", str(close_file), "-Prompt", prompt] + extra
 
 
 def architect_problem(session_id, name, mode, prompt_file):
@@ -154,10 +172,11 @@ def architect_command(session_id, name, mode, prompt_file, started):
     return command
 
 
-def hook_settings(log_file, close_file):
+def hook_settings(log_file, close_file, auto_answer=False):
     """Claude Code settings that add stop_hook.py to the session's own settings."""
     hook = {"type": "command", "command": python_exe(),
-            "args": [str(TOOL_DIR / "stop_hook.py"), str(log_file), str(close_file)]}
+            "args": [str(TOOL_DIR / "stop_hook.py"), str(log_file), str(close_file)]
+            + ([AUTO_ANSWER_ARG] if auto_answer else [])}
     return {"hooks": {"Stop": [{"hooks": [hook]}]}}
 
 
@@ -250,7 +269,7 @@ class Launcher:
                    and (folder == run_folder or session_name == run.session_name)
                    for run_folder, run in self._runs.items())
 
-    def start(self, folder, session_name, work_folder, mode, job=None):
+    def start(self, folder, session_name, work_folder, mode, job=None, auto_answer=False):
         """Open one session window. Returns False if one is still going.
 
         Raises OSError if it can't be started, LogError if only launch_log.txt failed.
@@ -260,11 +279,11 @@ class Launcher:
         log_file = self.logs_dir / f"{session_name}_{time.strftime('%Y-%m-%d_%H%M%S', local)}.txt"
         settings_file = log_file.with_suffix(".json")
         close_file = log_file.with_suffix(".close")
-        command = build_command(folder, session_name, mode, settings_file, close_file)
+        command = build_command(folder, session_name, mode, settings_file, close_file, auto_answer)
         if self.is_running(folder, session_name):
             return False
         self.logs_dir.mkdir(exist_ok=True)
-        settings = json.dumps(hook_settings(log_file, close_file), indent=2)
+        settings = json.dumps(hook_settings(log_file, close_file, auto_answer), indent=2)
         settings_file.write_text(settings, encoding="utf-8")
         try:
             process = self._popen(command, cwd=work_folder,

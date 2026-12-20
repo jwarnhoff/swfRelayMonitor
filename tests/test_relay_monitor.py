@@ -43,6 +43,7 @@ class WindowTest(unittest.TestCase):
         self.addCleanup(patcher.stop)
         os.environ.pop("RELAY_DIR", None)
         os.environ.pop("CLAUDE_PERMISSION_MODE", None)
+        os.environ.pop("AUTO_ANSWER", None)
 
     def tearDown(self):
         for timer in self.root.tk.splitlist(self.root.tk.call("after", "info")):
@@ -624,6 +625,33 @@ class PreflightPanelTests(ProjectWindowTest):
         self.assertIn(f"Where: {self.tmp}   (branch: main)", details)
         self.assertIn("Mode: acceptEdits", details)
         self.assertNotIn("Tools:", details)
+
+    def test_auto_answer_is_shown(self):
+        monitor = self.start()
+        self.assertIn("Auto-answer: on", self.panel(monitor)[2])  # the default
+        write(self.tmp / ".env", "AUTO_ANSWER=off\n")
+        monitor.check()
+        self.assertIn("Auto-answer: off", self.panel(monitor)[2])
+
+    def test_start_uses_the_auto_answer_setting(self):
+        for text, expected in (("", True), ("AUTO_ANSWER=on\n", True),
+                               ("AUTO_ANSWER=off\n", False)):
+            with self.subTest(text=text):
+                write(self.tmp / ".env", text)
+                self.popen.calls.clear()
+                monitor = self.start()
+                monitor._buttons[1].invoke()
+                [(args, _)] = self.popen.calls
+                self.assertEqual(args[-2:] == ["--disallowedTools", "AskUserQuestion"], expected)
+                self.assertEqual(rl.AUTO_ANSWER_PROMPT in args[args.index("-Prompt") + 1],
+                                 expected)
+
+    def test_wrong_auto_answer_value_disables_start(self):
+        write(self.tmp / ".env", "AUTO_ANSWER=no\n")
+        monitor = self.start()
+        self.assertTrue(monitor._buttons[1].instate(["disabled"]))
+        self.assertIn("AUTO_ANSWER is no", monitor._tooltips[1].text)
+        self.assertIn("Auto-answer: no (not allowed)", self.panel(monitor)[2])
 
     def test_click_selects_a_row_and_checks_keep_it(self):
         monitor = self.start()
