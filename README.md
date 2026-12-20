@@ -25,7 +25,7 @@ A job is in one of these states, shown in the **run** column:
 | `Failed 14:32`, in red | It ended with an error |
 | `Stopped 14:32` | You clicked Stop, or closed the window yourself |
 
-Watching is read-only, and the monitor never runs git. It writes to a project only when you create a relay or a session with it, and it asks first. Those actions only add: they never change, rename or delete what's there.
+Watching is read-only, and the monitor never runs git. It writes to a project only when you create a relay or a session with it, and it asks first. Those actions only add: they never change, rename or delete what's there. The one exception is [Start fresh](#when-a-session-no-longer-exists), which changes one line in a session's `STATE.md`, also after asking.
 
 ## The folder layout it expects
 
@@ -160,11 +160,25 @@ They're made from the files in `templates/`. Edit those to change what new relay
 
 ## Adding a session
 
-1. Start the Claude Code session in its work folder, and name it with `/rename` (or note its ID).
-2. Click **New session…** and fill in the three fields: a folder name such as `_docs_session`, the session's name or ID, and its work folder. The monitor creates the session's folder in the current relay, with its two inboxes and `STATE.md`.
-3. Give the architect the "Who's who" line the monitor shows, to add to `ROUTING.md`. The monitor doesn't edit that file.
+1. Click **New session…**, and fill in a folder name such as `_docs_session` and the work folder. Leave the session ID empty. The monitor creates the session's folder in the current relay, with its two inboxes and `STATE.md`, and makes the ID itself.
+2. Give the architect the "Who's who" line the monitor shows, to add to `ROUTING.md`. The monitor doesn't edit that file.
+3. When the architect sends work, press **Start**. The first Start creates the Claude session in its work folder. Later ones resume it.
+
+To connect a Claude session that already exists, fill in its name or ID in step 1. Start then resumes it from the first time.
+
+The monitor remembers which sessions it still has to create in `sessions_started.json` in this folder (git-ignored). If that file is missing or broken, it treats every session as existing.
 
 If the relay is outside the session's work folder, also give the session access to it: see [Running a session](#running-a-session).
+
+**Sessions that sit idle for long:** By default, Claude Code removes a session after 30 days without use. To keep them longer, raise `cleanupPeriodDays` in `~/.claude/settings.json`, for example to 90:
+
+```
+{
+  "cleanupPeriodDays": 90
+}
+```
+
+If one is removed anyway, see [When a session no longer exists](#when-a-session-no-longer-exists).
 
 ## Settings
 
@@ -209,11 +223,15 @@ It runs this, in the session's work folder:
 claude --resume <session_name> --permission-mode <mode> --disallowedTools AskUserQuestion --settings <hook file> "<instruction>"
 ```
 
+The first Start of a session made with [New session](#adding-a-session) has `--session-id <session_name> -n <session folder>` instead of `--resume <session_name>`, which creates it.
+
 `--disallowedTools AskUserQuestion` is there only while [auto-answer](#auto-answer) is on.
 
 The instruction is:
 
-> check your relay inbox. The owner is often away from this window, so do not ask about small choices: decide, go on, and mention it in your report. Stop only at the gates in your project rules, or before anything costly or hard to undo. If there is nothing new, you are finished. At such a gate, or if you cannot complete the work, write to the architect in your to_architect folder: say what stopped you, what is done so far and what you need. When you have finished, or have written to the architect because you cannot go on, end your last message with the line RELAY RUN COMPLETE, and this window closes by itself. Leave that line out while you are waiting for an answer or for work that is still running.
+> First read `<relay>\ROUTING.md` and your `<relay>\<session folder>\STATE.md`. check your relay inbox. The owner is often away from this window, so do not ask about small choices: decide, go on, and mention it in your report. Stop only at the gates in your project rules, or before anything costly or hard to undo. If there is nothing new, you are finished. At such a gate, or if you cannot complete the work, write to the architect in your to_architect folder: say what stopped you, what is done so far and what you need. When you have finished, or have written to the architect because you cannot go on, end your last message with the line RELAY RUN COMPLETE, and this window closes by itself. Leave that line out while you are waiting for an answer or for work that is still running.
+
+It has the full paths of those two files, so a project's `CLAUDE.md` doesn't need a line that points to the rules.
 
 **How it closes:** the hook file adds one Claude Code hook, for this run only, next to the session's own settings. Each time Claude ends its turn, the hook saves Claude's message to the run's log. If the message ends with `RELAY RUN COMPLETE`, the window closes about five seconds later. After a question, it stays open and waits for you, unless [auto-answer](#auto-answer) is on. If Claude forgets the line, the window also stays open: click **Stop**, or type `/exit`.
 
@@ -268,6 +286,12 @@ The **run** column shows the [job's state](#how-it-works). After a run, it stays
 **Log** opens the session's latest log, with each of Claude's messages. **Stop** closes the window, after asking you to confirm. A command that Claude had already started, such as a test run, may still finish by itself.
 
 Logs are in `logs/` in this folder, one file per run: `<session_name>_<YYYY-MM-DD_HHMMSS>.txt`. Each start also adds a line to `launch_log.txt`: time, session name, folder, log file. Both are git-ignored.
+
+### When a session no longer exists
+
+If Claude Code has removed the session, its window says "This session no longer exists" and waits for a key. Press one: the row then shows `Failed`, and the pre-flight panel offers **Start fresh**. After asking you to confirm, it puts a new ID in the `session_name:` line of the session's `STATE.md`, and changes nothing else. The next Start creates the new session. It doesn't know the old conversation, only what's in its files.
+
+If you close the window in another way, the row shows `Stopped` and there's no Start fresh. Click Start again, and press a key this time.
 
 ### When Start is enabled
 
