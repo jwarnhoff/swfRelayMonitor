@@ -156,6 +156,8 @@ class RelayMonitor:
         self._mode = ""  # permission mode for runs, from the last check
         self._auto_answer = ""  # the AUTO_ANSWER setting, from the last check
         self._states = {}  # session folder name -> STATE.md fields, from the last scan
+        self._folder_problems = {}  # session folder name -> what's wrong with its work folder
+        self._folder_notes = []  # what the work-folder check had to skip
         self._selected = None  # session folder name of the row that was clicked
         self._expired = None  # the folder name Start fresh is offered for
 
@@ -292,10 +294,15 @@ class RelayMonitor:
         self.job_body.bind("<MouseWheel>", self._scroll_body)
         self.details_label = ttk.Label(panel, text="", justify="left")
         self.details_label.grid(row=2, column=0, columnspan=2, sticky="w")
+        self.folder_label = ttk.Label(panel, text="", foreground=DOT_ERROR)
+        self.folder_label.grid(row=3, column=0, columnspan=2, sticky="ew")
+        self.folder_label.grid_remove()  # only shown for a work folder with a problem
+        self.folder_label.bind("<Configure>", lambda e: self.folder_label.configure(
+            wraplength=max(100, e.width)))
         self.reminder_label = ttk.Label(panel, text=REMINDER, foreground=MUTED_FG)
-        self.reminder_label.grid(row=3, column=0, columnspan=2, sticky="w")
+        self.reminder_label.grid(row=4, column=0, columnspan=2, sticky="w")
         self.fresh_button = ttk.Button(panel, text="Start fresh", command=self._start_fresh)
-        self.fresh_button.grid(row=4, column=0, sticky="w", pady=(4, 0))
+        self.fresh_button.grid(row=5, column=0, sticky="w", pady=(4, 0))
         self.fresh_button.grid_remove()  # only shown for a session that no longer exists
         self._font = font.nametofont("TkDefaultFont", root=root)
         self._bold_font = self._font.copy()
@@ -365,6 +372,7 @@ class RelayMonitor:
         self._auto_answer = relay_env.auto_answer(self.env_path)
         self._sessions = sessions
         self._states = {session.name: self._read_state(session.name) for session in sessions}
+        self._check_folders()
         self._fill_table(sessions)
         if registry_problem:
             self._show_message(registry_problem)
@@ -456,6 +464,12 @@ class RelayMonitor:
             self.fresh_button.grid()
         else:
             self.fresh_button.grid_remove()
+        folder_problem = session and self._folder_problems.get(session.name)
+        self.folder_label.configure(text=folder_problem or "")
+        if folder_problem:
+            self.folder_label.grid()
+        else:
+            self.folder_label.grid_remove()
         if session is None:
             self._set_preflight("No session selected", "", "")
             return
@@ -475,6 +489,7 @@ class RelayMonitor:
         details.append(f"Mode: {self._mode}{allowed}")
         allowed = "" if self._auto_answer in rl.AUTO_ANSWER_VALUES else " (not allowed)"
         details.append(f"Auto-answer: {self._auto_answer}{allowed}")
+        details += self._folder_notes
         self._set_preflight(f"{session.name}: {title}", job.body if job else "",
                             "\n".join(details))
 
@@ -773,10 +788,19 @@ class RelayMonitor:
     def _read_state(self, folder):
         return rl.read_state(os.path.join(self._relay_dir, folder, rl.STATE_FILE))
 
+    def _check_folders(self):
+        """Check the work folder of every session in the table, against all projects."""
+        projects, _ = rp.load_projects(self.projects_path, self.env_path)
+        uses, self._folder_notes = rf.work_folders(projects)
+        self._folder_problems = {
+            folder: rf.folder_problem(state["work_folder"], self._key(folder), uses)
+            for folder, state in self._states.items() if state and state["work_folder"]}
+
     def _start_problem(self, session):
         state = self._states.get(session.name)
         running = self.launcher.is_running(self._key(session.name), state and state["session_name"])
-        return rl.start_problem(session, state, running, self._mode, self._auto_answer)
+        return rl.start_problem(session, state, self._folder_problems.get(session.name),
+                                running, self._mode, self._auto_answer)
 
     def _start(self, index):
         """A click on a Start button: check again, then start one run."""
@@ -785,6 +809,7 @@ class RelayMonitor:
         # The table can be as old as the check interval, so read this session again.
         session = rc.scan_session(relay_dir, folder)
         state = self._states[folder] = self._read_state(folder)
+        self._check_folders()
         self._sessions[index] = session
         self._selected = folder
         self._mode = mode = relay_env.permission_mode(self.env_path)

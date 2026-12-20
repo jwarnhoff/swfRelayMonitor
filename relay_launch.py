@@ -87,8 +87,11 @@ def valid_session_name(name):
     return SESSION_NAME_RE.fullmatch(name) is not None and not name.startswith("-")
 
 
-def start_problem(session, state, running, mode, auto_answer):
-    """Why the session can't be started now, or None if it can."""
+def start_problem(session, state, folder_problem, running, mode, auto_answer):
+    """Why the session can't be started now, or None if it can.
+
+    folder_problem is what relay_folders.py found wrong with the work folder, or None.
+    """
     if state is None:
         return f"{STATE_FILE} is missing or can't be read"
     missing = [field for field in STATE_FIELDS if not state[field]]
@@ -97,11 +100,8 @@ def start_problem(session, state, running, mode, auto_answer):
     if not valid_session_name(state["session_name"]):
         return (f"session_name in {STATE_FILE} isn't valid: use 1 to 64 letters, "
                 "digits, _ or -, not starting with -")
-    work_folder = state["work_folder"]
-    if not os.path.isabs(work_folder):
-        return f"work_folder in {STATE_FILE} isn't a full path: {work_folder}"
-    if not os.path.isdir(work_folder):
-        return f"work_folder doesn't exist: {work_folder}"
+    if folder_problem:
+        return f"work_folder in {STATE_FILE}: {folder_problem}"
     if mode not in PERMISSION_MODES:
         return (f"CLAUDE_PERMISSION_MODE is {mode}, which isn't allowed: "
                 f"use {', '.join(PERMISSION_MODES[:-1])} or {PERMISSION_MODES[-1]}")

@@ -162,7 +162,7 @@ class StartButtonTests(WindowTest):
         super().setUp()
         self.session = self.tmp / "_relay" / "_s"
         self.work = self.tmp / "work"
-        self.work.mkdir()
+        write(self.work / ".git" / "HEAD", "ref: refs/heads/main\n")
         self.inbox = self.session / "to_builder" / "0001_architect_to_s.md"
         write(self.inbox, "status: new\n\nbody\n")
         self.set_state()
@@ -787,6 +787,67 @@ class PreflightPanelTests(ProjectWindowTest):
         write(self.relay / "_s" / "to_builder" / "0004_architect_to_s.md",
               "status: new\ntools: git, pytest\n\n")
         self.assertIn("Tools: git, pytest", self.panel(self.start())[2])
+
+    def set_work_folder(self, folder, session="_s"):
+        write(self.relay / session / "STATE.md",
+              f"session_name: {session}1\nwork_folder: {folder}\n\n")
+
+    def folder_warning(self, monitor):
+        """The text of the warning, or None if it isn't shown."""
+        label = monitor.folder_label
+        return label.cget("text") if label.winfo_manager() else None
+
+    def test_a_good_work_folder_gives_no_warning(self):
+        monitor = self.start()
+        self.assertIsNone(self.folder_warning(monitor))
+        self.assertFalse(monitor._buttons[1].instate(["disabled"]))
+
+    def test_a_bad_or_shared_work_folder_disables_start_and_says_why(self):
+        monitor = self.start()
+        for folder, reason in (
+                (self.tmp, f"{self.tmp} isn't a git checkout: it has no .git."),
+                (self.tmp / "gone", f"{self.tmp / 'gone'} isn't a folder that exists."),
+                (self.tmp / "work_b",
+                 f"{self.tmp / 'work_b'} is already the work folder of _s in project B.")):
+            with self.subTest(folder=folder):
+                self.set_work_folder(folder)
+                monitor.check()
+                self.assertTrue(monitor._buttons[1].instate(["disabled"]))
+                self.assertIn(reason, monitor._tooltips[1].text)
+                self.assertTrue(self.folder_warning(monitor).startswith(reason))
+                self.assertEqual(str(monitor.folder_label.cget("foreground")), rm.DOT_ERROR)
+        self.set_work_folder(self.tmp / "work_a")
+        monitor.check()
+        self.assertIsNone(self.folder_warning(monitor))
+        self.assertFalse(monitor._buttons[1].instate(["disabled"]))
+
+    def test_two_sessions_in_one_folder_can_both_not_start(self):
+        self.set_work_folder(self.tmp / "work_a", "_a")
+        write(self.relay / "_a" / "to_builder" / "0004_architect_to_a.md", "status: new\n\n")
+        monitor = self.start()
+        for i, other in enumerate(("_s", "_a")):
+            self.assertTrue(monitor._buttons[i].instate(["disabled"]))
+            self.assertIn(f"work folder of {other} in project A", monitor._tooltips[i].text)
+
+    def test_a_work_folder_that_went_bad_since_the_last_check_is_not_started(self):
+        for folder, reason in ((self.tmp, "has no .git"), (self.tmp / "work_b", "project B")):
+            with self.subTest(folder=folder):
+                self.set_work_folder(self.tmp / "work_a")
+                monitor = self.start()
+                self.set_work_folder(folder)
+                monitor._buttons[1].invoke()  # still enabled from the last check
+                self.assertEqual(self.popen.calls, [])
+                self.assertIn(reason, monitor.message.cget("text"))
+                self.assertIn(reason, self.folder_warning(monitor))
+
+    def test_a_relay_that_cannot_be_read_is_noted_but_does_not_block(self):
+        write(self.tmp / "projects.json", json.dumps(
+            [{"name": "A", "relay_dir": "a/_relay"}, {"name": "Gone", "relay_dir": "gone"}]))
+        monitor = self.start()
+        self.assertIn("The relay of Gone can't be read", self.panel(monitor)[2])
+        self.assertIsNone(self.folder_warning(monitor))
+        monitor._buttons[1].invoke()
+        self.assertEqual(len(self.popen.calls), 1)
 
     def test_no_sessions(self):
         (self.tmp / "empty").mkdir()

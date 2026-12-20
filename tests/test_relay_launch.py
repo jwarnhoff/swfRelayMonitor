@@ -13,6 +13,7 @@ from unittest import mock
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 import relay_core as rc  # noqa: E402
+import relay_folders as rf  # noqa: E402
 import relay_launch as rl  # noqa: E402
 
 
@@ -105,7 +106,7 @@ class StartProblemTests(TempDirTest):
         super().setUp()
         self.relay = self.root / "relay"
         self.work = self.root / "work"
-        self.work.mkdir()
+        (self.work / ".git").mkdir(parents=True)
 
     def session(self, statuses=("new",), name="p18", work=None, state=True):
         for i, status in enumerate(statuses, 1):
@@ -119,7 +120,8 @@ class StartProblemTests(TempDirTest):
 
     def problem(self, session, running=False, mode="acceptEdits", auto_answer="on"):
         state = rl.read_state(self.relay / "_s" / "STATE.md")
-        return rl.start_problem(session, state, running, mode, auto_answer)
+        folder_problem = state and rf.checkout_problem(state["work_folder"])
+        return rl.start_problem(session, state, folder_problem, running, mode, auto_answer)
 
     def test_all_conditions_met(self):
         self.assertIsNone(self.problem(self.session()))
@@ -145,6 +147,11 @@ class StartProblemTests(TempDirTest):
 
     def test_relative_work_folder_is_refused(self):
         self.assertIn("work_folder", self.problem(self.session(work=".")))
+
+    def test_a_work_folder_problem_is_the_reason(self):
+        (self.work / ".git").rmdir()
+        self.assertEqual(self.problem(self.session()),
+                         f"work_folder in STATE.md: {rf.checkout_problem(str(self.work))}")
 
     def test_run_still_going(self):
         self.assertIn("still going", self.problem(self.session(), running=True))
