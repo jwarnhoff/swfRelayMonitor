@@ -235,7 +235,7 @@ The instruction is:
 
 It has the full paths of those two files, so a project's `CLAUDE.md` doesn't need a line that points to the rules.
 
-**How it closes:** the hook file adds one Claude Code hook, for this run only, next to the session's own settings. Each time Claude ends its turn, the hook saves Claude's message to the run's log. If the message ends with `RELAY RUN COMPLETE`, the window closes about five seconds later. After a question, it stays open and waits for you, unless [auto-answer](#auto-answer) is on. If Claude forgets the line, the window also stays open: click **Stop**, or type `/exit`.
+**How it closes:** the hook file adds one Claude Code hook, for this run only, next to the session's own settings. Each time Claude ends its turn, the hook saves Claude's message to the run's log. If the message ends with `RELAY RUN COMPLETE`, the window closes about five seconds later, unless [a new message arrived](#messages-that-arrive-during-a-run). After a question, it stays open and waits for you, unless [auto-answer](#auto-answer) is on. If Claude forgets the line, the window also stays open: click **Stop**, or type `/exit`.
 
 **Choosing a mode:** `CLAUDE_PERMISSION_MODE` in `.env` decides what the session may do without asking you.
 
@@ -268,6 +268,17 @@ It works in two ways, besides an extra instruction in the start message:
 The gates still stop. For money, merges, anything only the owner may decide, or a design choice no plan covers, the session is told to write to the architect and finish instead of choosing. Auto-answer doesn't approve commands either: a permission prompt still waits for you.
 
 New relays explain the list in `ROUTING.md`. For a relay you already have, copy the "Decided without you" part from `templates/ROUTING.md` into its `ROUTING.md`.
+
+### Messages that arrive during a run
+
+The architect can write to a session while it's working. When the session says it's finished, the hook checks its `to_builder` folder before the window closes. If there are messages with status `new`, it names them and tells the session to handle them and then finish as usual.
+
+- **Only at the end:** without the finished line, the hook doesn't look at the inbox, so a session is never interrupted halfway.
+- **One nudge per message:** if a message is still `new` after that, the window closes anyway. The row then shows the message as waiting, as usual.
+- **At most 3 nudges per run**, counted separately from the [auto-answer](#auto-answer) ones. Each is a line in the run's log.
+- **Read-only:** the hook never changes a message. The session marks it `read` and `done` itself.
+
+If the inbox can't be read, the window closes as usual, and the log says why.
 
 ### The pre-flight panel
 
