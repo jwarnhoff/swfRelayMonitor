@@ -14,6 +14,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 import relay_core as rc  # noqa: E402
 import relay_create as create  # noqa: E402
 import relay_launch as rl  # noqa: E402
+import relay_projects as rp  # noqa: E402
 
 RULE_FILES = ["ARCHITECT.md", "ARCHITECT_STATE.md", "ROUTING.md"]
 
@@ -153,19 +154,21 @@ class NewSessionTests(CreateTest):
         self.relay = self.root / "_relay"
         self.relay.mkdir()
         self.work = self.root / "work"
-        self.work.mkdir()
+        (self.work / ".git").mkdir(parents=True)
+        self.projects = [rp.Project("Demo", str(self.relay))]
         self.started = rl.StartedSessions(self.root / "sessions_started.json")
 
     def create(self, folder="_docs_session", name="docs-1", work=None):
         return create.create_session(self.relay, folder, name, str(work or self.work),
-                                     self.started)
+                                     self.projects, self.started)
 
     def session_name(self):
         return rl.read_state(self.relay / "_docs_session" / "STATE.md")["session_name"]
 
     def problem(self, folder="_docs_session", name="docs-1", work=None):
         return create.session_problem(self.relay, folder, name,
-                                      str(self.work) if work is None else work)
+                                      str(self.work) if work is None else work,
+                                      self.projects)
 
     def test_creates_the_folders_and_state_file(self):
         self.create()
@@ -235,6 +238,25 @@ class NewSessionTests(CreateTest):
         for work in ("", str(self.root / "gone"), "relative"):
             with self.subTest(work=work):
                 self.assertIn("Work folder", self.problem(work=work))
+
+    def test_a_folder_without_git_is_refused_and_nothing_is_created(self):
+        parent = self.root / "branches"
+        (parent / "one" / ".git").mkdir(parents=True)
+        self.assertIn("has no .git", self.problem(work=str(parent)))
+        with self.assertRaisesRegex(ValueError, "has no .git"):
+            self.create(name="", work=parent)
+        self.assertEqual(snapshot(self.relay), {})
+        self.assertFalse(self.started.path.exists())
+
+    def test_a_folder_of_another_session_is_refused_and_nothing_is_created(self):
+        self.create("_first_session")
+        before = snapshot(self.relay)
+        self.assertEqual(self.problem(), f"Work folder: {self.work} is already the work folder "
+                                         "of _first_session in project Demo.")
+        with self.assertRaisesRegex(ValueError, "already the work folder"):
+            self.create(name="")
+        self.assertEqual(snapshot(self.relay), before)
+        self.assertFalse(self.started.path.exists())
 
     def test_invalid_input_creates_nothing(self):
         with self.assertRaises(ValueError):

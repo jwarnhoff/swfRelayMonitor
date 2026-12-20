@@ -5,7 +5,9 @@ import tkinter as tk
 from tkinter import filedialog, ttk
 
 import relay_create
+import relay_folders as rf
 import relay_launch as rl
+import relay_preflight as pf
 
 ERROR_FG = "#d93025"
 HINT_FG = "#5f6368"
@@ -69,16 +71,25 @@ class NewSessionDialog(_Dialog):
                             f"For example _docs_session. It {relay_create.SESSION_FOLDER_RULE}.")
         self._field(2, "Session name or ID", self.session_name, SESSION_HINT)
         self._field(4, "Work folder", self.work_folder, "The folder the session runs in.")
-        ttk.Button(self.body, text="Browse…", command=self._browse).grid(
-            row=4, column=2, padx=(6, 0))
-        self.create_button = self._form_end(6, "Create", self._on_create)
+        self.browse_button = ttk.Button(self.body, text="Browse…", command=self._browse)
+        self.browse_button.grid(row=4, column=2, padx=(6, 0))
+        # The branch of the folder that was picked, or what's wrong with it.
+        self.folder_result = ttk.Label(self.body, text="", wraplength=330)
+        self.folder_result.grid(row=6, column=1, columnspan=2, sticky="w")
+        # It's about the folder that was picked, so not about one that's typed after that.
+        self.work_folder.trace_add("write", lambda *_: self.folder_result.configure(text=""))
+        self.create_button = self._form_end(7, "Create", self._on_create)
         entry.focus_set()
 
     def _browse(self):
         folder = filedialog.askdirectory(parent=self, title="Work folder", mustexist=True,
                                          initialdir=self.work_folder.get() or self._initial_dir)
         if folder:
-            self.work_folder.set(os.path.normpath(folder))
+            folder = os.path.normpath(folder)
+            self.work_folder.set(folder)
+            problem = rf.checkout_problem(folder)
+            self.folder_result.configure(text=problem or f"Branch: {pf.branch(folder)}",
+                                         foreground=ERROR_FG if problem else "")
 
     def _on_create(self):
         work_folder = self.work_folder.get().strip()

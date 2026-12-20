@@ -397,16 +397,23 @@ class ProjectWindowTest(WindowTest):
         self.asked = []
         self.answers = []  # for askyesno, in order; True when it runs out
         self.shown = []  # showerror, showinfo and show_line
+        self.work = self.checkout("work_new")  # no session uses this one
         for name in ("a", "b"):
             session = self.tmp / name / "_relay" / "_s"
             write(session / "to_builder" / "0001_architect_to_s.md", "status: new\n\n")
-            write(session / "STATE.md", f"session_name: {name}1\nwork_folder: {self.tmp}\n\n")
+            write(session / "STATE.md",
+                  f"session_name: {name}1\nwork_folder: {self.checkout('work_' + name)}\n\n")
         self.patch(rm.messagebox, "askyesno", self.ask)
         for dialog in ("showerror", "showinfo"):
             self.patch(rm.messagebox, dialog,
                        lambda title, text, **kw: self.shown.append(text))
         self.patch(rm.dialogs, "show_line",
                    lambda parent, title, text, line: self.shown.append((text, line)))
+
+    def checkout(self, name):
+        """A folder that looks like a git checkout, on a branch with the same name."""
+        write(self.tmp / name / ".git" / "HEAD", f"ref: refs/heads/{name}\n")
+        return self.tmp / name
 
     def patch(self, owner, name, new):
         patcher = mock.patch.object(owner, name, new)
@@ -613,20 +620,20 @@ class NewSessionWindowTests(ProjectWindowTest):
         self.two_projects()
         monitor = self.start()
         self.switch(monitor, "B")
-        self.open_dialog(monitor, "_docs_session", "docs-1", self.tmp.as_posix())
+        self.open_dialog(monitor, "_docs_session", "docs-1", self.work.as_posix())
         self.assertIn("_docs_session", self.asked[0])
         self.assertTrue((self.tmp / "b" / "_relay" / "_docs_session" / "to_builder").is_dir())
         self.assertFalse((self.tmp / "a" / "_relay" / "_docs_session").exists())
         self.assertEqual(monitor._rows[0][0].cget("text"), "_docs_session")
         self.assertTrue(self.shown[-1][1].startswith("| `_docs_session` ("))
-        self.assertIn(f"work_folder: {self.tmp}\n",
+        self.assertIn(f"work_folder: {self.work}\n",
                       (self.tmp / "b" / "_relay" / "_docs_session" / "STATE.md")
                       .read_text(encoding="utf-8"))
 
     def test_empty_id_makes_a_session_that_the_first_start_creates(self):
         self.two_projects()
         monitor = self.start()
-        self.open_dialog(monitor, "_docs_session", "", str(self.tmp))
+        self.open_dialog(monitor, "_docs_session", "", str(self.work))
         session = self.tmp / "a" / "_relay" / "_docs_session"
         session_id = rl.read_state(session / "STATE.md")["session_name"]
         write(session / "to_builder" / "0001_architect_to_docs.md", "status: new\n\n")
@@ -643,12 +650,61 @@ class NewSessionWindowTests(ProjectWindowTest):
     def test_problem_is_shown_and_nothing_is_created(self):
         self.two_projects()
         monitor = self.start()
-        self.open_dialog(monitor, "docs", "docs-1", str(self.tmp))
+        self.open_dialog(monitor, "docs", "docs-1", str(self.work))
         self.assertIn("Folder name", self.error)
         self.assertEqual(self.asked, [])
         self.answers = [False]
-        self.open_dialog(monitor, "_docs_session", "docs-1", str(self.tmp))
+        self.open_dialog(monitor, "_docs_session", "docs-1", str(self.work))
         self.assertEqual([p.name for p in (self.tmp / "a" / "_relay").iterdir()], ["_s"])
+
+    def test_the_confirmation_names_the_branch(self):
+        self.two_projects()
+        self.open_dialog(self.start(), "_docs_session", "", str(self.work))
+        self.assertIn(f"{self.work}   (branch: work_new)", self.asked[0])
+
+    def test_a_bad_or_shared_work_folder_is_refused_before_anything_is_asked(self):
+        self.two_projects()
+        monitor = self.start()
+        for folder, reason in (
+                (self.tmp, "has no .git"),
+                (self.tmp / "work_a", "already the work folder of _s in project A."),
+                (self.tmp / "work_b", "already the work folder of _s in project B.")):
+            with self.subTest(folder=folder):
+                self.open_dialog(monitor, "_docs_session", "", str(folder))
+                self.assertIn(reason, self.error)
+        self.assertEqual(self.asked, [])
+        self.assertEqual([p.name for p in (self.tmp / "a" / "_relay").iterdir()], ["_s"])
+        self.assertFalse((self.tmp / "sessions_started.json").exists())
+
+    def test_a_relay_that_cannot_be_read_is_noted_but_does_not_block(self):
+        write(self.tmp / "projects.json", json.dumps(
+            [{"name": "A", "relay_dir": "a/_relay"}, {"name": "Gone", "relay_dir": "gone"}]))
+        self.open_dialog(self.start(), "_docs_session", "", str(self.work))
+        self.assertIn("The relay of Gone can't be read", self.asked[0])
+        self.assertTrue((self.tmp / "a" / "_relay" / "_docs_session").is_dir())
+
+    def test_browse_shows_the_branch_or_the_problem_at_once(self):
+        shown = []
+
+        def run(dialog):
+            for folder in (self.work, self.tmp):
+                self.choose(folder)
+                dialog.browse_button.invoke()
+                self.assertEqual(dialog.work_folder.get(), str(folder))
+                shown.append((dialog.folder_result.cget("text"),
+                              str(dialog.folder_result.cget("foreground"))))
+            dialog.work_folder.set("something else")  # typed: the old result is gone
+            shown.append(dialog.folder_result.cget("text"))
+            dialog.destroy()
+        self.patch(rm.dialogs.NewSessionDialog, "run", run)
+        self.two_projects()
+        self.start()._new_session()
+        (good, good_fg), (bad, bad_fg), typed = shown
+        self.assertEqual(good, "Branch: work_new")
+        self.assertTrue(bad.startswith(f"{self.tmp} isn't a git checkout"))
+        self.assertEqual(bad_fg, rm.dialogs.ERROR_FG)
+        self.assertNotEqual(good_fg, bad_fg)
+        self.assertEqual(typed, "")
 
     def test_without_a_relay_it_says_so(self):
         monitor = self.start()
@@ -663,7 +719,6 @@ class PreflightPanelTests(ProjectWindowTest):
         write(self.relay / "_a" / "to_builder" / "0003_architect_to_a.md", "status: done\n\n")
         write(self.relay / "_s" / "to_builder" / "0002_architect_to_s.md",
               "from: architect\nsent: now\ntype: note\nre: plan 2\nstatus: new\n\nDo it.\n")
-        write(self.tmp / ".git" / "HEAD", "ref: refs/heads/main\n")
         self.two_projects()
 
     def panel(self, monitor):
@@ -682,7 +737,7 @@ class PreflightPanelTests(ProjectWindowTest):
         job, body, details = self.panel(self.start())  # rows: _a (nothing waiting), _s
         self.assertEqual(job, "_s: #0002   from: architect   sent: now   type: note   re: plan 2")
         self.assertEqual(body, "Do it.")
-        self.assertIn(f"Where: {self.tmp}   (branch: main)", details)
+        self.assertIn(f"Where: {self.tmp / 'work_a'}   (branch: work_a)", details)
         self.assertIn("Mode: acceptEdits", details)
         self.assertNotIn("Tools:", details)
 

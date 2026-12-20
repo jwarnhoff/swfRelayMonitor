@@ -27,6 +27,7 @@ import relay_core as rc
 import relay_create
 import relay_dialogs as dialogs
 import relay_env
+import relay_folders as rf
 import relay_launch as rl
 import relay_preflight as pf
 import relay_projects as rp
@@ -717,17 +718,21 @@ class RelayMonitor:
         created = []
 
         def create(folder, session_name, work_folder):
-            problem = relay_create.session_problem(relay, folder, session_name, work_folder)
+            projects, _ = rp.load_projects(self.projects_path, self.env_path)
+            problem = relay_create.session_problem(relay, folder, session_name, work_folder,
+                                                   projects)
             if problem:
                 return problem
-            if not messagebox.askyesno(
-                    "New session", f"Create {folder} in this relay?\n\n"
-                    f"{os.path.join(relay, folder)}\n\nIt will contain to_architect, to_builder "
-                    "and STATE.md.", parent=dialog):
+            _, notes = rf.work_folders(projects)
+            question = [f"Create {folder} in this relay?", os.path.join(relay, folder),
+                        "It will contain to_architect, to_builder and STATE.md.",
+                        f"Work folder: {work_folder}   (branch: {pf.branch(work_folder)})"]
+            if not messagebox.askyesno("New session", "\n\n".join(question + notes),
+                                       parent=dialog):
                 return ""
             try:
                 relay_create.create_session(relay, folder, session_name, work_folder,
-                                            self.started)
+                                            projects, self.started)
             except (OSError, ValueError) as exc:
                 return f"The session wasn't created: {exc}"
             created.append(folder)

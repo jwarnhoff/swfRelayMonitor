@@ -13,6 +13,7 @@ import uuid
 from pathlib import Path
 
 import relay_core as rc
+import relay_folders as rf
 import relay_launch as rl
 
 TEMPLATES_DIR = Path(__file__).resolve().parent / "templates"
@@ -104,20 +105,26 @@ def add_gitignore_line(project_dir):
 
 # ---------------------------------------------------------------- a new session
 
-def session_problem(relay, folder, session_name, work_folder):
-    """What's wrong with the New session fields, or None. session_name may be empty."""
+def session_problem(relay, folder, session_name, work_folder, projects):
+    """What's wrong with the New session fields, or None. session_name may be empty.
+
+    The work folder can't be in use by a session of any of the projects.
+    """
     if not SESSION_FOLDER_RE.fullmatch(folder):
         return f"Folder name: {SESSION_FOLDER_RULE}."
     if session_name and not rl.valid_session_name(session_name):
         return f"Session name or ID: {SESSION_NAME_RULE}."
-    if not os.path.isabs(work_folder) or not os.path.isdir(work_folder):
-        return "Work folder: choose a folder that exists."
-    if os.path.lexists(os.path.join(relay, folder)):
+    if not work_folder:
+        return "Work folder: choose the folder the session runs in."
+    target = os.path.join(relay, folder)
+    if os.path.lexists(target):
         return f"{folder} already exists in this relay. Choose another name."
-    return None
+    uses, _ = rf.work_folders(projects)
+    problem = rf.folder_problem(work_folder, target, uses)
+    return f"Work folder: {problem}" if problem else None
 
 
-def create_session(relay, folder, session_name, work_folder, started_sessions):
+def create_session(relay, folder, session_name, work_folder, projects, started_sessions):
     """Create a session folder with its two inboxes and STATE.md.
 
     Without a session_name it gets a new ID, and the first Start creates that session.
@@ -125,7 +132,7 @@ def create_session(relay, folder, session_name, work_folder, started_sessions):
     target = Path(relay) / folder
     if os.path.lexists(target):
         raise FileExistsError(f"{folder} already exists in this relay")
-    problem = session_problem(relay, folder, session_name, work_folder)
+    problem = session_problem(relay, folder, session_name, work_folder, projects)
     if problem:
         raise ValueError(problem)
     if not session_name:
