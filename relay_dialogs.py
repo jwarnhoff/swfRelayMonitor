@@ -9,8 +9,8 @@ import relay_launch as rl
 
 ERROR_FG = "#d93025"
 HINT_FG = "#5f6368"
-SESSION_HINT = ("Start the session first. Name it with /rename, or copy the ID that `claude` "
-                "prints when you exit.")
+SESSION_HINT = ("Leave empty for a new Claude session. Fill in only to connect a session that "
+                "already exists.")
 
 
 class _Dialog(tk.Toplevel):
@@ -52,7 +52,7 @@ class _Dialog(tk.Toplevel):
 
 
 class NewSessionDialog(_Dialog):
-    """Three fields. Create calls create(folder, session name, work folder).
+    """Three fields. Create calls create(folder, session name or '', work folder).
 
     create returns True when it's done, which closes the dialog, or the text of a
     problem to show ('' for none), which leaves it open.

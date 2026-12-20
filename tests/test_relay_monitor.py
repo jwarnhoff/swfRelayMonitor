@@ -623,6 +623,23 @@ class NewSessionWindowTests(ProjectWindowTest):
                       (self.tmp / "b" / "_relay" / "_docs_session" / "STATE.md")
                       .read_text(encoding="utf-8"))
 
+    def test_empty_id_makes_a_session_that_the_first_start_creates(self):
+        self.two_projects()
+        monitor = self.start()
+        self.open_dialog(monitor, "_docs_session", "", str(self.tmp))
+        session = self.tmp / "a" / "_relay" / "_docs_session"
+        session_id = rl.read_state(session / "STATE.md")["session_name"]
+        write(session / "to_builder" / "0001_architect_to_docs.md", "status: new\n\n")
+        monitor.check()
+        monitor._buttons[0].invoke()
+        args = self.popen.calls[0][0]
+        self.assertEqual(args[args.index("--session-id") + 1], session_id)
+
+    def test_the_id_field_says_it_is_optional(self):
+        self.assertEqual(rm.dialogs.SESSION_HINT,
+                         "Leave empty for a new Claude session. Fill in only to connect a "
+                         "session that already exists.")
+
     def test_problem_is_shown_and_nothing_is_created(self):
         self.two_projects()
         monitor = self.start()

@@ -5,6 +5,7 @@ import re
 import sys
 import tempfile
 import unittest
+import uuid
 from pathlib import Path
 from unittest import mock
 
@@ -153,9 +154,14 @@ class NewSessionTests(CreateTest):
         self.relay.mkdir()
         self.work = self.root / "work"
         self.work.mkdir()
+        self.started = rl.StartedSessions(self.root / "sessions_started.json")
 
     def create(self, folder="_docs_session", name="docs-1", work=None):
-        return create.create_session(self.relay, folder, name, str(work or self.work))
+        return create.create_session(self.relay, folder, name, str(work or self.work),
+                                     self.started)
+
+    def session_name(self):
+        return rl.read_state(self.relay / "_docs_session" / "STATE.md")["session_name"]
 
     def problem(self, folder="_docs_session", name="docs-1", work=None):
         return create.session_problem(self.relay, folder, name,
@@ -172,6 +178,27 @@ class NewSessionTests(CreateTest):
                          "Created by the Relay Monitor's New session button. The builder "
                          "rewrites this file at each stop report; it keeps these two header "
                          "lines.\n")
+
+    def test_without_an_id_it_makes_one_that_is_not_started_yet(self):
+        self.create(name="")
+        session_id = self.session_name()
+        self.assertEqual(str(uuid.UUID(session_id, version=4)), session_id)
+        self.assertFalse(self.started.is_started(session_id))
+        state = (self.relay / "_docs_session" / "STATE.md").read_text(encoding="utf-8")
+        self.assertTrue(state.startswith(
+            f"session_name: {session_id}\nwork_folder: {self.work}\n\n"))
+
+    def test_an_id_that_is_filled_in_is_kept_and_counts_as_started(self):
+        session_id = "6f1c2d3e-4a5b-4c6d-8e7f-0123456789ab"
+        self.create(name=session_id)
+        self.assertEqual(self.session_name(), session_id)
+        self.assertTrue(self.started.is_started(session_id))
+
+    def test_nothing_is_created_if_the_new_id_cannot_be_saved(self):
+        with mock.patch.object(rl.StartedSessions, "add", side_effect=OSError("full")):
+            with self.assertRaises(OSError):
+                self.create(name="")
+        self.assertEqual(snapshot(self.relay), {})
 
     def test_the_monitor_finds_it_and_reads_its_state(self):
         self.create()
@@ -199,7 +226,8 @@ class NewSessionTests(CreateTest):
                 self.assertIn("Folder name", self.problem(folder=folder))
 
     def test_session_name_rule(self):
-        for name in ("", "a b", "x" * 65, "-p", "a\n"):
+        self.assertIsNone(self.problem(name=""))  # a new session
+        for name in ("a b", "x" * 65, "-p", "a\n"):
             with self.subTest(name=name):
                 self.assertIn("Session name", self.problem(name=name))
 

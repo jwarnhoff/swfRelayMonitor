@@ -104,10 +104,10 @@ def add_gitignore_line(project_dir):
 # ---------------------------------------------------------------- a new session
 
 def session_problem(relay, folder, session_name, work_folder):
-    """What's wrong with the New session fields, or None."""
+    """What's wrong with the New session fields, or None. session_name may be empty."""
     if not SESSION_FOLDER_RE.fullmatch(folder):
         return f"Folder name: {SESSION_FOLDER_RULE}."
-    if not rl.valid_session_name(session_name):
+    if session_name and not rl.valid_session_name(session_name):
         return f"Session name or ID: {SESSION_NAME_RULE}."
     if not os.path.isabs(work_folder) or not os.path.isdir(work_folder):
         return "Work folder: choose a folder that exists."
@@ -116,14 +116,21 @@ def session_problem(relay, folder, session_name, work_folder):
     return None
 
 
-def create_session(relay, folder, session_name, work_folder):
-    """Create a session folder with its two inboxes and STATE.md."""
+def create_session(relay, folder, session_name, work_folder, started_sessions):
+    """Create a session folder with its two inboxes and STATE.md.
+
+    Without a session_name it gets a new ID, and the first Start creates that session.
+    """
     target = Path(relay) / folder
     if os.path.lexists(target):
         raise FileExistsError(f"{folder} already exists in this relay")
     problem = session_problem(relay, folder, session_name, work_folder)
     if problem:
         raise ValueError(problem)
+    if not session_name:
+        session_name = str(uuid.uuid4())
+        # First, because without this the first Start would try to resume it.
+        started_sessions.add(session_name)
 
     def fill_in(temp):
         for name in rc.FOLDERS:

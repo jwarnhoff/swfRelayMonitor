@@ -717,7 +717,8 @@ class RelayMonitor:
                     "and STATE.md.", parent=dialog):
                 return ""
             try:
-                relay_create.create_session(relay, folder, session_name, work_folder)
+                relay_create.create_session(relay, folder, session_name, work_folder,
+                                            self.started)
             except (OSError, ValueError) as exc:
                 return f"The session wasn't created: {exc}"
             created.append(folder)
