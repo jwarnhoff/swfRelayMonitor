@@ -40,6 +40,12 @@ class TemplateTests(unittest.TestCase):
                                      {"{{PROJECT_NAME}}", "{{RELAY_PATH}}"})
                 self.assertIn("{{PROJECT_NAME}}", text)
 
+    def test_stop_reports_have_a_decided_without_you_section(self):
+        text = (create.TEMPLATES_DIR / "ROUTING.md").read_text(encoding="utf-8")
+        messages = text[text.index("## Message files"):text.index("## STATE.md")]
+        self.assertIn("**Decided without you:**", messages)
+        self.assertIn("reverse", messages)
+
     def test_filling_does_not_fill_the_filled_in_text(self):
         self.assertEqual(create.fill("{{PROJECT_NAME}} {{RELAY_PATH}}", "{{RELAY_PATH}}", "r"),
                          "{{RELAY_PATH}} r")

@@ -68,6 +68,12 @@ A stop report says briefly what was done, what's open and what decision is neede
 2. **What was tried:** each attempt, and what it showed.
 3. **Options:** 2 or 3 ways forward, with a recommendation.
 
+Any stop report, whatever its outcome, ends with one more section if the session made choices it would otherwise have asked about:
+
+- **Decided without you:** one line per choice, with what was chosen, the main alternative, and why.
+
+The architect reviews this list with the owner, and can reverse any choice in the next message to the session. The gates under "When to write a stop report" are never decided this way: they always stop.
+
 ## STATE.md
 
 Each session keeps a `STATE.md` in its own relay folder, and rewrites it at each stop report. It starts with these two lines and a blank line, which the Relay Monitor uses to start the session:
