@@ -1,0 +1,30 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "swf-relay-monitor"
+version = "0.1.0"
+description = "A desktop window over a file-based relay between AI coding sessions"
+readme = "README.md"
+license = "MIT"
+requires-python = ">=3.12"
+dependencies = []
+
+# A gui-script starts the window without keeping a console open.
+[project.gui-scripts]
+relay-monitor = "relay_monitor:main"
+
+# Editable installs only (pip install -e .): the tool uses files in its own folder.
+[tool.setuptools]
+py-modules = [
+    "relay_core",
+    "relay_create",
+    "relay_dialogs",
+    "relay_env",
+    "relay_launch",
+    "relay_monitor",
+    "relay_preflight",
+    "relay_projects",
+    "stop_hook",
+]

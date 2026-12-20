@@ -5,3 +5,5 @@ __pycache__/
 launch_log.txt
 logs/
 projects.json
+*.egg-info/
+build/
