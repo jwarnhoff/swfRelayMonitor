@@ -294,33 +294,33 @@ class RunTests(LauncherTest):
 
     def test_running_shows_whole_minutes(self):
         self.start()
-        self.assertEqual(self.run_text(), "running 0m")
+        self.assertEqual(self.run_text(), "Running 0m")
         self.clock.return_value += 12 * 60 + 59
-        self.assertEqual(self.run_text(), "running 12m")
+        self.assertEqual(self.run_text(), "Running 12m")
 
     def test_done_keeps_its_time(self):
         self.start()
         self.popen.processes[0].exit(0)
-        self.assertEqual(self.run_text(), "done 14:32")
+        self.assertEqual(self.run_text(), "Complete 14:32")
         self.clock.return_value += 3600
-        self.assertEqual(self.run_text(), "done 14:32")
+        self.assertEqual(self.run_text(), "Complete 14:32")
 
-    def test_failed_shows_the_exit_code(self):
+    def test_failed(self):
         self.start()
         self.popen.processes[0].exit(3)
-        self.assertEqual(self.run_text(), "failed 14:32 (exit 3)")
-        self.assertEqual(self.launcher.run_for("_s").state, "failed")
+        self.assertEqual(self.run_text(), "Failed 14:32")
+        self.assertEqual(self.launcher.run_for("_s").state, "Failed")
 
-    def test_window_closed_by_hand(self):
+    def test_window_closed_by_hand_counts_as_stopped(self):
         self.start()
         self.popen.processes[0].exit(rl.WINDOW_CLOSED)
-        self.assertEqual(self.run_text(), "closed 14:32")
+        self.assertEqual(self.run_text(), "Stopped 14:32")
 
     def test_next_start_replaces_the_finished_state(self):
         self.start()
         self.popen.processes[0].exit(3)
         self.start()
-        self.assertEqual(self.run_text(), "running 0m")
+        self.assertEqual(self.run_text(), "Running 0m")
 
     def close_files(self):
         return [p.name for p in self.logs.glob("*.close")]
@@ -331,17 +331,59 @@ class RunTests(LauncherTest):
         self.assertTrue(self.launcher.run_for("_s").stop())
         self.assertEqual(self.close_files(), ["p18_2026-01-31_143205.close"])
         self.assertEqual((self.logs / self.close_files()[0]).read_text(), "stop")
-        self.assertEqual(self.run_text("_s"), "running 0m")  # until the window is gone
+        self.assertEqual(self.run_text("_s"), "Running 0m")  # until the window is gone
         self.popen.processes[0].exit(0)
-        self.assertEqual(self.run_text("_s"), "stopped 14:32")
-        self.assertEqual(self.run_text("_t"), "running 0m")
+        self.assertEqual(self.run_text("_s"), "Stopped 14:32")
+        self.assertEqual(self.run_text("_t"), "Running 0m")
 
     def test_stop_after_it_finished_changes_nothing(self):
         self.start()
         self.popen.processes[0].exit(0)
         self.assertFalse(self.launcher.run_for("_s").stop())
         self.assertEqual(self.close_files(), [])
-        self.assertEqual(self.run_text(), "done 14:32")
+        self.assertEqual(self.run_text(), "Complete 14:32")
+
+
+class JobStateTests(LauncherTest):
+    """The run column: the latest run together with a waiting message."""
+
+    def setUp(self):
+        super().setUp()
+        at = time.mktime((2026, 1, 31, 14, 32, 5, 0, 0, -1))
+        patcher = mock.patch.object(rl.time, "time", return_value=at)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def state(self, waiting):
+        return rl.job_state(self.launcher.run_for("_s"), waiting)
+
+    def run_job(self, number, exit_code=None, stop=False):
+        self.launcher.start("_s", "p18", "work dir", "auto", job=number)
+        if stop:
+            self.launcher.run_for("_s").stop()
+        if exit_code is not None:
+            self.popen.processes[-1].exit(exit_code)
+
+    def test_blank_and_suspended_without_a_run(self):
+        self.assertEqual(self.state(None), ("", ""))
+        self.assertEqual(self.state("0001"), ("Suspended", "Suspended"))
+
+    def test_running_even_if_a_message_is_waiting(self):
+        self.run_job("0001")
+        for waiting in (None, "0001", "0002"):
+            self.assertEqual(self.state(waiting), ("Running", "Running 0m"))
+
+    def test_complete_until_the_next_job(self):
+        self.run_job("0001", 0)
+        self.assertEqual(self.state(None), ("Complete", "Complete 14:32"))
+        self.assertEqual(self.state("0002"), ("Suspended", "Suspended"))
+
+    def test_failed_and_stopped_stay_visible_for_the_same_job(self):
+        self.run_job("0001", 1)
+        self.assertEqual(self.state("0001"), ("Failed", "Failed 14:32"))
+        self.assertEqual(self.state("0002"), ("Suspended", "Suspended"))
+        self.run_job("0001", 0, stop=True)
+        self.assertEqual(self.state("0001"), ("Stopped", "Stopped 14:32"))
 
 
 class NewestLogTests(TempDirTest):

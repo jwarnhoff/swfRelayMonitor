@@ -188,26 +188,14 @@ class StartButtonTests(WindowTest):
     def run_cell(self, monitor):
         return monitor._rows[0][rm.RUN_COL]
 
-    def test_click_and_yes_starts_the_session(self):
+    def test_click_starts_the_session_without_a_dialog(self):
         monitor = self.start()
         self.assertTrue(self.enabled(monitor))
         monitor._buttons[0].invoke()
-        self.assertEqual(self.questions, [
-            f"Run _s in {self.work}? It opens in its own window, where you can watch "
-            "and answer its questions, and closes when the work is finished (mode: "
-            "acceptEdits). Make sure this session isn't open anywhere else "
-            "(Antigravity or a terminal)."])
+        self.assertEqual(self.questions, [])  # no dialog
         [(args, kwargs)] = self.popen.calls
         self.assertEqual(args[args.index("-Session") + 1], "p18")
         self.assertEqual(kwargs["cwd"], str(self.work))
-
-    def test_no_starts_nothing(self):
-        self.answer = False
-        monitor = self.start()
-        monitor._buttons[0].invoke()
-        self.assertEqual(len(self.questions), 1)
-        self.assertEqual(self.popen.calls, [])
-        self.assertFalse((self.tmp / "launch_log.txt").exists())
 
     def test_checks_never_start_anything(self):
         monitor = self.start()
@@ -260,7 +248,6 @@ class StartButtonTests(WindowTest):
     def test_mode_from_env_file_is_used(self):
         write(self.tmp / ".env", "RELAY_DIR=_relay\nCLAUDE_PERMISSION_MODE=plan\n")
         self.start()._buttons[0].invoke()
-        self.assertIn("(mode: plan)", self.questions[0])
         self.assertIn("plan", self.popen.calls[0][0])
 
     def test_auto_mode_can_be_started(self):
@@ -285,27 +272,29 @@ class StartButtonTests(WindowTest):
 
     def test_run_column(self):
         monitor = self.start()
-        self.assertEqual(self.run_cell(monitor).cget("text"), "")
+        self.assertEqual(self.run_cell(monitor).cget("text"), "Suspended")
         monitor._buttons[0].invoke()
-        self.assertEqual(self.run_cell(monitor).cget("text"), "running 0m")
+        self.assertEqual(self.run_cell(monitor).cget("text"), "Running 0m")
         normal = self.run_cell(monitor).cget("fg")
         self.popen.processes[0].exit(2)
         monitor.check()
         self.assertRegex(self.run_cell(monitor).cget("text"),
-                         r"^failed \d\d:\d\d \(exit 2\)$")
+                         r"^Failed \d\d:\d\d$")
         self.assertNotEqual(self.run_cell(monitor).cget("fg"), normal)
         monitor._buttons[0].invoke()
+        write(self.inbox, "status: done\n\nbody\n")
         self.popen.processes[1].exit(0)
         monitor.check()
-        self.assertRegex(self.run_cell(monitor).cget("text"), r"^done \d\d:\d\d$")
+        self.assertRegex(self.run_cell(monitor).cget("text"), r"^Complete \d\d:\d\d$")
         self.assertEqual(self.run_cell(monitor).cget("fg"), normal)
 
     def test_the_end_of_a_run_shows_without_waiting_for_a_check(self):
         monitor = self.start()
         monitor._buttons[0].invoke()
+        write(self.inbox, "status: done\n\nbody\n")
         self.popen.processes[0].exit(0)
         deadline = time.monotonic() + 5
-        while "done" not in self.run_cell(monitor).cget("text"):
+        while "Complete" not in self.run_cell(monitor).cget("text"):
             self.assertLess(time.monotonic(), deadline, "still shown as running")
             self.root.update()
             time.sleep(0.02)
@@ -329,7 +318,7 @@ class StartButtonTests(WindowTest):
         self.assertEqual(len(list((self.tmp / "logs").glob("*.close"))), 1)
         self.popen.processes[0].exit(0)
         monitor.check()
-        self.assertRegex(self.run_cell(monitor).cget("text"), r"^stopped \d\d:\d\d$")
+        self.assertRegex(self.run_cell(monitor).cget("text"), r"^Stopped \d\d:\d\d$")
         self.assertFalse(self.enabled(monitor, "_stop_buttons"))
 
     def test_log_opens_the_newest_log(self):
@@ -427,10 +416,10 @@ class SwitchTests(ProjectWindowTest):
         self.two_projects()
         monitor = self.start()
         monitor._buttons[0].invoke()
-        self.assertEqual(self.run_text(monitor), "running 0m")
+        self.assertEqual(self.run_text(monitor), "Running 0m")
 
         self.switch(monitor, "B")  # its session folder has the same name
-        self.assertEqual(self.run_text(monitor), "")
+        self.assertEqual(self.run_text(monitor), "Suspended")
         self.assertTrue(monitor._stop_buttons[0].instate(["disabled"]))
         monitor._buttons[0].invoke()
         self.assertEqual([c[0][c[0].index("-Session") + 1] for c in self.popen.calls],
@@ -438,7 +427,7 @@ class SwitchTests(ProjectWindowTest):
         self.popen.processes[1].exit(0)
 
         self.switch(monitor, "A")
-        self.assertEqual(self.run_text(monitor), "running 0m")
+        self.assertEqual(self.run_text(monitor), "Running 0m")
         monitor._stop_buttons[0].invoke()
         self.assertTrue(list((self.tmp / "logs").glob("a1_*.close")))
         self.assertEqual(list((self.tmp / "logs").glob("b1_*.close")), [])
@@ -603,6 +592,68 @@ class NewSessionWindowTests(ProjectWindowTest):
         monitor = self.start()
         monitor._new_session()
         self.assertIn("relay", self.shown[0])
+
+
+class PreflightPanelTests(ProjectWindowTest):
+    def setUp(self):
+        super().setUp()
+        self.relay = self.tmp / "a" / "_relay"
+        write(self.relay / "_a" / "to_builder" / "0003_architect_to_a.md", "status: done\n\n")
+        write(self.relay / "_s" / "to_builder" / "0002_architect_to_s.md",
+              "from: architect\nsent: now\ntype: note\nre: plan 2\nstatus: new\n\nDo it.\n")
+        write(self.tmp / ".git" / "HEAD", "ref: refs/heads/main\n")
+        self.two_projects()
+
+    def panel(self, monitor):
+        return (monitor.job_label.cget("text"), monitor.job_body.get("1.0", "end-1c"),
+                monitor.details_label.cget("text"))
+
+    def click(self, label):
+        # A hidden window gets no mouse events, so show it, but fully transparent.
+        self.root.overrideredirect(True)
+        self.root.attributes("-alpha", 0)
+        self.root.deiconify()
+        self.root.update()
+        label.event_generate("<Button-1>")
+
+    def test_first_waiting_job_is_selected_by_default(self):
+        job, body, details = self.panel(self.start())  # rows: _a (nothing waiting), _s
+        self.assertEqual(job, "_s: #0002   from: architect   sent: now   type: note   re: plan 2")
+        self.assertEqual(body, "Do it.")
+        self.assertIn(f"Where: {self.tmp}   (branch: main)", details)
+        self.assertIn("Mode: acceptEdits", details)
+        self.assertNotIn("Tools:", details)
+
+    def test_click_selects_a_row_and_checks_keep_it(self):
+        monitor = self.start()
+        self.click(monitor._rows[0][3])
+        for _ in range(2):
+            job, body, details = self.panel(monitor)
+            self.assertEqual((job, body), ("_a: Nothing waiting", ""))
+            self.assertIn("no work_folder in STATE.md", details)
+            monitor.check()
+
+    def test_switching_projects_selects_again(self):
+        monitor = self.start()
+        self.click(monitor._rows[0][0])
+        self.assertTrue(self.panel(monitor)[0].startswith("_a: "))
+        self.switch(monitor, "B")
+        self.assertTrue(self.panel(monitor)[0].startswith("_s: #0001"))
+
+    def test_tools_line(self):
+        write(self.relay / "_s" / "to_builder" / "0004_architect_to_s.md",
+              "status: new\ntools: git, pytest\n\n")
+        self.assertIn("Tools: git, pytest", self.panel(self.start())[2])
+
+    def test_no_sessions(self):
+        (self.tmp / "empty").mkdir()
+        write(self.tmp / "projects.json", json.dumps([{"name": "E", "relay_dir": "empty"}]))
+        self.assertEqual(self.panel(self.start()), ("No session selected", "", ""))
+
+    def test_reminder_replaces_the_old_warning(self):
+        self.assertEqual(self.start().reminder_label.cget("text"),
+                         "Make sure this session isn't open anywhere else (your editor or "
+                         "another terminal).")
 
 
 if __name__ == "__main__":

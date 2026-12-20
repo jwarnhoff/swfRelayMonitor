@@ -5,11 +5,12 @@ how many messages are 'new', and a calm "quiet Nh" marker when a builder
 picked up its message but hasn't reported back for a while. Rings the
 system bell (once per message) when a new stop report lands in a
 to_architect folder. A Start button per session opens its builder in a
-window for one round of work, after a click and a confirmation; the row shows
-how the run is going. The window never takes focus.
+window for one round of work; the row shows how the run is going, and the panel
+below the table shows the waiting job before you start it. The window never takes
+focus.
 
-It can switch between projects, each with its own relay. It only writes to a relay
-or project when you create a new relay or a new session (see relay_create.py).
+It can switch between projects, each with its own relay. It only writes to a relay or project when you create a new relay
+or a new session (see relay_create.py).
 
 Start with relay_monitor.bat (pythonw, no console).
 """
@@ -18,13 +19,14 @@ import os
 import time
 import tkinter as tk
 from pathlib import Path
-from tkinter import filedialog, messagebox, simpledialog, ttk
+from tkinter import filedialog, font, messagebox, simpledialog, ttk
 
 import relay_core as rc
 import relay_create
 import relay_dialogs as dialogs
 import relay_env
 import relay_launch as rl
+import relay_preflight as pf
 import relay_projects as rp
 
 # The tool's own files are next to this script, wherever it's started from.
@@ -44,6 +46,8 @@ QUIET_FG = "#2f5478"
 TOOLTIP_BG = "#ffffe1"
 RUN_FG = "#202124"
 RUN_FAILED_FG = DOT_ERROR
+SELECT_BG = "#dbe7fb"  # the selected row, where a cell has no colour of its own
+MUTED_FG = "#5f6368"
 
 # Table colours: the to_architect group is a slightly darker grey than to_builder.
 TABLE_BG = "#ffffff"
@@ -65,6 +69,8 @@ RUN_COL = QUIET_COL + 1
 RUN_MIN_WIDTH = 130
 START_COL, LOG_COL, STOP_COL = range(RUN_COL + 1, RUN_COL + 4)  # the buttons, last
 WATCH_MS = 1000  # how often to look whether a run has ended
+REMINDER = ("Make sure this session isn't open anywhere else (your editor or another "
+            "terminal).")
 GROUP_GAP = 3  # white gap before each group, so the groups read as blocks
 
 
@@ -144,10 +150,11 @@ class RelayMonitor:
         self._sessions = []  # last scan, so a new quiet setting shows at once
         self._mode = ""  # permission mode for runs, from the last check
         self._states = {}  # session folder name -> STATE.md fields, from the last scan
+        self._selected = None  # session folder name of the row that was clicked
 
         root.title("Relay Monitor")
-        root.geometry("1090x220")
-        root.minsize(470, 160)
+        root.geometry("1090x540")
+        root.minsize(470, 330)
         root.report_callback_exception = self._on_tk_error
         self._build()
 
@@ -237,8 +244,9 @@ class RelayMonitor:
         self._stop_buttons = []
         self._tooltips = []  # one per Start button: why it's disabled
 
+        self._build_preflight(root)
         self.message = ttk.Label(root, text="", foreground=DOT_ERROR, padding=(6, 2))
-        self.message.grid(row=3, column=0, sticky="ew")
+        self.message.grid(row=4, column=0, sticky="ew")
         self.message.bind("<Configure>", lambda e: self.message.configure(
             wraplength=max(100, e.width - 12)))
 
@@ -257,6 +265,32 @@ class RelayMonitor:
                 ("New session…", self._new_session))):
             ttk.Button(bar, text=text, command=command).grid(row=0, column=2 + i, padx=(0, 4))
 
+    def _build_preflight(self, root):
+        """The panel below the table: the selected row's job, before it's started."""
+        panel = ttk.LabelFrame(root, text="Pre-flight", padding=(8, 4))
+        panel.grid(row=3, column=0, sticky="ew", padx=6, pady=(6, 0))
+        panel.columnconfigure(0, weight=1)
+        self.job_label = ttk.Label(panel, text="")
+        self.job_label.grid(row=0, column=0, columnspan=2, sticky="w")
+        self.job_body = tk.Text(panel, height=8, wrap="word", font="TkDefaultFont", padx=6,
+                                pady=4, state="disabled", relief="solid", borderwidth=1)
+        self.job_body.grid(row=1, column=0, sticky="ew", pady=4)
+        scrollbar = ttk.Scrollbar(panel, orient="vertical", command=self.job_body.yview)
+        scrollbar.grid(row=1, column=1, sticky="ns", pady=4)
+        self.job_body.configure(yscrollcommand=scrollbar.set)
+        self.job_body.bind("<MouseWheel>", self._scroll_body)
+        self.details_label = ttk.Label(panel, text="", justify="left")
+        self.details_label.grid(row=2, column=0, columnspan=2, sticky="w")
+        self.reminder_label = ttk.Label(panel, text=REMINDER, foreground=MUTED_FG)
+        self.reminder_label.grid(row=3, column=0, columnspan=2, sticky="w")
+        self._font = font.nametofont("TkDefaultFont", root=root)
+        self._bold_font = self._font.copy()
+        self._bold_font.configure(weight="bold")
+
+    def _scroll_body(self, event):
+        self.job_body.yview_scroll(-1 if event.delta > 0 else 1, "units")
+        return "break"  # don't scroll the table too
+
     def _cell(self, row, col, text, bg, font=None, anchor="center", rowspan=1, columnspan=1):
         label = tk.Label(self.cells, text=text, bg=bg, anchor=anchor, padx=6, pady=2)
         if font:
@@ -267,19 +301,20 @@ class RelayMonitor:
         return label
 
     @staticmethod
-    def _cell_bg(col, arch_new, quiet):
+    def _cell_bg(col, arch_new, quiet, selected):
         """Session and to_architect cells turn amber when there's a new stop report.
 
         The quiet cell turns calm blue when the session has gone quiet.
         """
+        plain = SELECT_BG if selected else TABLE_BG
         if col == 0:
-            return HIGHLIGHT if arch_new else TABLE_BG
+            return HIGHLIGHT if arch_new else plain
         if col <= len(SUBCOLUMNS):
             return HIGHLIGHT if arch_new else ARCH_BG
         if col == QUIET_COL:
-            return QUIET_BG if quiet is not None else TABLE_BG
+            return QUIET_BG if quiet is not None else plain
         if col == RUN_COL:
-            return TABLE_BG
+            return plain
         return BLDR_BG
 
     # ------------------------------------------------------------ checking
@@ -294,6 +329,7 @@ class RelayMonitor:
         if relay_dir != self._relay_dir:  # never leave another project's rows behind
             self._relay_dir = relay_dir
             self._sessions, self._states = [], {}
+            self._selected = None
             self._fill_table([])
         problem = relay_problem(self._project, self.env_path, self.projects_path)
         if problem:
@@ -347,31 +383,86 @@ class RelayMonitor:
             self._rows.append([self._cell(row, col, "", TABLE_BG,
                                           anchor="w" if col == 0 else "center")
                                for col in range(ncols)])
+            for label in self._rows[-1]:
+                label.bind("<Button-1>", lambda e, i=len(self._rows) - 1: self._select(i))
             self._add_buttons(row)
+        selected = self._selected_index(sessions)
         for i, (labels, session) in enumerate(zip(self._rows, sessions)):
             run = self.launcher.run_for(self._key(session.name))
-            run_state = run.state if run else None
+            waiting = self._waiting(session)
+            run_state, run_text = rl.job_state(run, waiting and waiting[0])
             problem = self._start_problem(session)
             self._enable(self._buttons[i], not problem)
             self._tooltips[i].text = problem or ""
             self._enable(self._log_buttons[i], self._newest_log(session.name) is not None)
-            self._enable(self._stop_buttons[i], run_state == "running")
+            self._enable(self._stop_buttons[i], run_state == "Running")
             arch = session.folders["to_architect"]
             arch_new = arch is not None and arch.new_count > 0
             quiet = rc.quiet_hours(session, self.settings["quiet_hours"], now)
             values = ((session.name,) + folder_cells(arch)
                       + folder_cells(session.folders["to_builder"])
                       + ("" if quiet is None else f"quiet {quiet}h",
-                         run.text() if run else ""))
+                         run_text))
             for col, (label, value) in enumerate(zip(labels, values)):
-                label.configure(text=value, bg=self._cell_bg(col, arch_new, quiet))
+                label.configure(text=value, bg=self._cell_bg(col, arch_new, quiet, i == selected))
                 if col == QUIET_COL:
                     label.configure(fg=QUIET_FG)
                 elif col == RUN_COL:
-                    label.configure(fg=RUN_FAILED_FG if run_state == "failed" else RUN_FG)
+                    label.configure(fg=RUN_FAILED_FG if run_state == "Failed" else RUN_FG)
+            labels[0].configure(font=self._bold_font if i == selected else self._font)
+        self._show_preflight(sessions[selected] if sessions else None)
         if not sessions:
             self.message.configure(text="No sessions found in the relay folder.",
                                    foreground="")
+
+    # ------------------------------------------------------------ pre-flight
+
+    @staticmethod
+    def _waiting(session):
+        """(number, file name) of the job waiting for this session, or None."""
+        builder = session.folders.get("to_builder")
+        return builder.waiting if builder else None
+
+    def _selected_index(self, sessions):
+        """The clicked row. Otherwise the first with a waiting job, or else the first."""
+        for i, session in enumerate(sessions):
+            if session.name == self._selected:
+                return i
+        return next((i for i, s in enumerate(sessions) if self._waiting(s)), 0)
+
+    def _select(self, index):
+        self._selected = self._sessions[index].name
+        self._fill_table(self._sessions)
+
+    def _show_preflight(self, session):
+        if session is None:
+            self._set_preflight("No session selected", "", "")
+            return
+        waiting = self._waiting(session)
+        job = None
+        title = "Nothing waiting"
+        if waiting:
+            number, filename = waiting
+            job = pf.read_job(os.path.join(self._relay_dir, session.name, "to_builder", filename))
+            title = pf.job_line(number, job) if job else f"#{number} can't be read"
+        work_folder = (self._states.get(session.name) or {}).get("work_folder")
+        details = [f"Where: {work_folder}   (branch: {pf.branch(work_folder)})" if work_folder
+                   else f"Where: no work_folder in {rl.STATE_FILE}"]
+        if job and job.header.get("tools"):
+            details.append(f"Tools: {job.header['tools']}")
+        allowed = "" if self._mode in rl.PERMISSION_MODES else " (not allowed)"
+        details.append(f"Mode: {self._mode}{allowed}")
+        self._set_preflight(f"{session.name}: {title}", job.body if job else "",
+                            "\n".join(details))
+
+    def _set_preflight(self, title, body, details):
+        self.job_label.configure(text=title)
+        self.details_label.configure(text=details)
+        if body != self.job_body.get("1.0", "end-1c"):  # otherwise keep the scroll position
+            self.job_body.configure(state="normal")
+            self.job_body.delete("1.0", "end")
+            self.job_body.insert("1.0", body)
+            self.job_body.configure(state="disabled")
 
     # ------------------------------------------------------------ projects
 
@@ -580,13 +671,14 @@ class RelayMonitor:
         return rl.start_problem(session, state, running, self._mode)
 
     def _start(self, index):
-        """A click on a Start button: check again, ask, then start one run."""
+        """A click on a Start button: check again, then start one run."""
         folder = self._sessions[index].name
         relay_dir, key = self._relay_dir, self._key(folder)
         # The table can be as old as the check interval, so read this session again.
         session = rc.scan_session(relay_dir, folder)
         state = self._states[folder] = self._read_state(folder)
         self._sessions[index] = session
+        self._selected = folder
         self._mode = mode = relay_env.permission_mode(self.env_path)
         problem = self._start_problem(session)
         if problem:
@@ -594,15 +686,9 @@ class RelayMonitor:
             self._show_message(f"{folder} wasn't started: {problem}")
             return
         name, work_folder = state["session_name"], state["work_folder"]
-        if not messagebox.askyesno(
-                "Start session",
-                f"Run {folder} in {work_folder}? It opens in its own window, where you can "
-                "watch and answer its questions, and closes when the work is finished "
-                f"(mode: {mode}). Make sure this session isn't open anywhere else "
-                "(Antigravity or a terminal).", parent=self.root):
-            return
+        waiting = self._waiting(session)
         try:
-            self.launcher.start(key, name, work_folder, mode)
+            self.launcher.start(key, name, work_folder, mode, job=waiting and waiting[0])
         except rl.LogError as exc:
             self._show_message(f"{folder} was started, but not added to launch_log.txt: {exc}")
         except FileNotFoundError:
@@ -612,12 +698,12 @@ class RelayMonitor:
             self._show_message(f"{folder} couldn't be started: {exc}")
         self._fill_table(self._sessions)
         run = self.launcher.run_for(key)
-        if run and run.state == "running":
+        if run and run.state == "Running":
             self._watch(run)
 
     def _watch(self, run):
         """Check again as soon as a run ends, so its end time is right."""
-        if run.state == "running":
+        if run.state == "Running":
             self.root.after(WATCH_MS, lambda: self._watch(run))
         else:
             self.check()

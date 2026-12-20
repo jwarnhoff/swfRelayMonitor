@@ -137,8 +137,9 @@ def newest_log(logs_dir, session_name):
 class Run:
     """One session window and how it ended."""
 
-    def __init__(self, session_name, process, started, close_file):
+    def __init__(self, session_name, process, started, close_file, job=None):
         self.session_name = session_name
+        self.job = job  # number of the message that was waiting at the start
         self._close_file = close_file  # creating it closes the window
         self._process = process
         self._started = started
@@ -147,35 +148,46 @@ class Run:
 
     @property
     def state(self):
-        """'running', 'done', 'failed', 'stopped' or 'closed' (by hand)."""
+        """'Running', 'Complete', 'Failed' or 'Stopped' (also by closing the window)."""
         code = self._process.poll()
         if code is None:
-            return "running"
+            return "Running"
         if self._finished is None:
             self._finished = time.time()
-        if self._stopped:
-            return "stopped"
-        if code == WINDOW_CLOSED:
-            return "closed"
-        return "done" if code == 0 else "failed"
+        if self._stopped or code == WINDOW_CLOSED:
+            return "Stopped"
+        return "Complete" if code == 0 else "Failed"
 
     def text(self):
         state = self.state
-        if state == "running":
-            return f"running {int((time.time() - self._started) // 60)}m"
-        text = f"{state} {time.strftime('%H:%M', time.localtime(self._finished))}"
-        return f"{text} (exit {self._process.poll()})" if state == "failed" else text
+        if state == "Running":
+            return f"Running {int((time.time() - self._started) // 60)}m"
+        return f"{state} {time.strftime('%H:%M', time.localtime(self._finished))}"
 
     def stop(self):
         """Tell this run's window to close. Returns False if it had already ended.
 
         It still counts as running until the window is gone, about a second later.
         """
-        if self.state != "running":
+        if self.state != "Running":
             return False
         self._close_file.write_text("stop", encoding="utf-8")
         self._stopped = True
         return True
+
+
+def job_state(run, waiting):
+    """(state, text) for the run column, or ('', '').
+
+    waiting is the number of the new message in to_builder, if any. It shows as
+    Suspended, unless a run for that same message failed or was stopped: then that
+    stays visible.
+    """
+    state = run.state if run else ""
+    if state != "Running" and waiting is not None:
+        if state in ("", "Complete") or waiting != run.job:
+            return "Suspended", "Suspended"
+    return state, run.text() if run else ""
 
 
 class Launcher:
@@ -196,11 +208,11 @@ class Launcher:
 
         Matches on either name, so editing STATE.md can't allow a second one.
         """
-        return any(run.state == "running"
+        return any(run.state == "Running"
                    and (folder == run_folder or session_name == run.session_name)
                    for run_folder, run in self._runs.items())
 
-    def start(self, folder, session_name, work_folder, mode):
+    def start(self, folder, session_name, work_folder, mode, job=None):
         """Open one session window. Returns False if one is still going.
 
         Raises OSError if it can't be started, LogError if only launch_log.txt failed.
@@ -222,7 +234,7 @@ class Launcher:
         except OSError:
             settings_file.unlink(missing_ok=True)
             raise
-        self._runs[folder] = Run(session_name, process, started, close_file)
+        self._runs[folder] = Run(session_name, process, started, close_file, job)
         stamp = time.strftime("%Y-%m-%d %H:%M:%S", local)
         try:
             with open(self.log_path, "a", encoding="utf-8") as f:
